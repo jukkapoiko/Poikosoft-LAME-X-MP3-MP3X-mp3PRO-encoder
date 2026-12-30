@@ -29,7 +29,7 @@ VS_VERSION_INFO VERSIONINFO
 			BLOCK "040904E4" // Lang=US English, CharSet=Windows Multilingual
 			BEGIN
 				VALUE "CompanyName", LAME_URL "\0"
-				VALUE "FileDescription", LAME_EXTENDED_VERSION " MP3 & mp3PRO Encoder\0"
+				VALUE "FileDescription", LAME_EXTENDED_VERSION " MP3 & MP3X & mp3PRO Encoder\0"
 				VALUE "FileVersion", LAME_VERSION_STRING "\0"
 				VALUE "LegalCopyright", "Copyright (C) 1999-2011 The L.A.M.E. Team\0"
 #ifdef LAME_RC_DLL

@@ -594,6 +594,18 @@ The value can be positive or negative.
 
 
 .PP
+MP3X same-rate spectral-band replication:
+.TP
+.B --mp3x
+Full-rate MPEG-1 explicit CBR -b 64-320 kbps; native 32, 44.1 or 48 kHz.
+A continuous joint core and SBR optimizer selects the granule crossover and
+envelope precision using the available bitrate, masking and signal properties.
+A compact logical ancillary extension is included in the carrier bitrate.
+The native bit reservoir and stereo lookahead are enabled; --nores
+is a diagnostic control.
+A compatible MP3X decoder reconstructs the high band; ordinary MP3
+decoders play the MPEG-1 core. MP3X no longer takes a profile argument.
+.PP
 CBR (constant bitrate, the default) options:
 .TP
 .BI -b  " n"

@@ -1,3 +1,4 @@
 usr/include/lamex/lame.h
+usr/include/lamex/lame_config.h
 usr/lib/*.{a,la}
 usr/lib/libmp3lamex*.so

@@ -226,10 +226,10 @@ optimum_lowpass(int bitrate)
         7000,                /*  40 */
         7500,                /*  48 */
         10000,               /*  56 */
-        11000,               /*  64 */
-        13500,               /*  80 */
-        15100,               /*  96 */
-        15600,               /* 112 */
+        15000,               /*  64 */
+        15500,               /*  80 */
+        16000,               /*  96 */
+        16500,               /* 112 */
         17000,               /* 128 */
         17500,               /* 160 */
         18600,               /* 192 */
@@ -457,6 +457,22 @@ lowest_usable_free_format_bitrate(SessionConfig_t const *const cfg)
 static int init_params(lame_global_flags * gfp);
 
 int CDECL
+lame_set_mp3x_profile(lame_global_flags *gfp, int profile)
+{
+    if (!is_lame_global_flags_valid(gfp) || !gfp->internal_flags ||
+        is_lame_internal_flags_valid(gfp->internal_flags) ||
+        (profile != 0 && profile != 5))
+        return -1;
+#if LAME_ENABLE_MP3X
+    gfp->mp3x_enabled = profile != 0;
+#else
+    if (profile != 0)
+        return -1;
+#endif
+    return 0;
+}
+
+int CDECL
 lame_enable_mp3pro(lame_global_flags *gfp, int enable)
 {
     if (!is_lame_global_flags_valid(gfp) || !gfp->internal_flags ||
@@ -542,6 +558,41 @@ lame_init_params(lame_global_flags * gfp)
     /* lame_set_preset() writes some of the session configuration as well */
     settings = *gfp;
     config = gfc->cfg;
+#if LAME_ENABLE_MP3X
+    if (gfp->mp3x_enabled) {
+        int const lo = gfp->VBR_min_bitrate_kbps != 0 ? gfp->VBR_min_bitrate_kbps : 64;
+        int const hi = gfp->VBR_max_bitrate_kbps != 0 ? gfp->VBR_max_bitrate_kbps : 320;
+        if (gfp->mp3pro_enabled || gfp->free_format || gfp->compression_ratio > 0 ||
+            (gfp->samplerate_in != 32000 && gfp->samplerate_in != 44100 && gfp->samplerate_in != 48000) ||
+            (gfp->samplerate_out && gfp->samplerate_out != gfp->samplerate_in) ||
+            gfp->highpassfreq > 0) {
+            ERRORF(gfc, "MP3X requires native 32/44.1/48 kHz, no mp3PRO, compression ratio, free format, highpass or resampling.\n");
+            return -1;
+        }
+        if (gfp->VBR == vbr_off) {
+            if (gfp->brate < 64 || gfp->brate > 320 ||
+                FindNearestBitrate(gfp->brate, 1, gfp->samplerate_in) != gfp->brate) {
+                ERRORF(gfc, "MP3X CBR requires an explicit legal MPEG-1 bitrate 64-320 kbps (-b).\n");
+                return -1;
+            }
+        }
+        else {
+            if (lo < 64 || hi > 320 || lo > hi ||
+                FindNearestBitrate(lo, 1, gfp->samplerate_in) != lo ||
+                FindNearestBitrate(hi, 1, gfp->samplerate_in) != hi ||
+                (gfp->VBR == vbr_abr && (gfp->VBR_mean_bitrate_kbps < lo ||
+                                        gfp->VBR_mean_bitrate_kbps > hi))) {
+                ERRORF(gfc, "MP3X ABR/VBR require legal MPEG-1 frame bounds 64-320 kbps, with the ABR target inside those bounds.\n");
+                return -1;
+            }
+            gfp->VBR_min_bitrate_kbps = lo;
+            gfp->VBR_max_bitrate_kbps = hi;
+        }
+        /* Keep the native MPEG-1 bit reservoir and stereo lookahead.
+         * Respect an explicit no-reservoir request for comparison tests. */
+        gfp->samplerate_out = gfp->samplerate_in;
+    }
+#endif
 #if LAME_ENABLE_MP3PRO
     ret = gfp->mp3pro_enabled ? mp3pro_stream_prepare(gfp) : 0;
     if (!ret)
@@ -553,7 +604,28 @@ lame_init_params(lame_global_flags * gfp)
     if (ret)
         gfc->lame_init_params_successful = 0;
 #endif
+#if LAME_ENABLE_MP3X
+    if (!ret && gfp->mp3x_enabled) {
+        gfc->mp3x_enabled = gfp->mp3x_enabled;
+        gfc->mp3x_previous_cut = 0;
+        gfc->mp3x_abr_credit = 0;
+        gfc->mp3x_abr_pe_mean = 0.0;
+        gfc->mp3x_vbr_slot_lag = 0;
+        /* Native full-rate MP3X cannot use the ordinary low-quality VBR
+         * sample-rate reductions. A continuous extra trial noise allowance
+         * opens the low-rate part of the range without changing the final
+         * core/SBR quality objective or mapping quality to a bitrate. */
+        {
+            double const q = (gfp->VBR_q + gfp->VBR_q_frac) * 0.1;
+            double const q2 = q * q;
+            gfc->mp3x_vbr_demand_scale = pow(10.0, 2.2 * q2 * q2);
+        }
+    }
+#endif
     if (ret != 0) {
+#if LAME_ENABLE_MP3X
+        gfc->mp3x_enabled = 0;
+#endif
         *gfp = settings;
         gfc->cfg = config;
         free_init_state(gfc);
@@ -574,6 +646,74 @@ lame_init_params(lame_global_flags * gfp)
           not be allocated; the settings and the tables may then be changed
           in part.
 */
+/* Automatic stereo VBR bandwidth policy. The public VBR quality selects
+ * the native psychoacoustic preset independently of this policy. */
+typedef struct {
+    float q;
+    int lowpass;
+} auto_vbr_bandwidth_knot;
+
+/*! Apply the automatic stereo VBR sample-rate and lowpass policy.
+ * \param gfp Encoder settings during initialization.
+ * \param q Original user-facing VBR quality.
+ */
+static void
+auto_vbr_bandwidth(lame_global_flags *gfp, float q)
+{
+    static const auto_vbr_bandwidth_knot high[] = {
+        { 4.00000f, 17500 },
+        { 4.50000f, 17300 },
+        { 5.00000f, 17050 },
+        { 5.50000f, 16850 },
+        { 6.00000f, 16550 },
+        { 6.25000f, 16500 },
+        { 6.50000f, 16450 },
+        { 7.00000f, 16250 },
+        { 7.25000f, 16125 },
+        { 7.50000f, 16000 },
+        { 7.75000f, 15925 },
+        { 7.99000f, 15853 },
+        { 8.00000f, 15850 },
+        { 8.19000f, 15750 }
+    };
+    static const auto_vbr_bandwidth_knot low[] = {
+        { 8.20000f, 15750 },
+        { 8.25000f, 15750 },
+        { 8.40000f, 15650 },
+        { 8.50000f, 15600 },
+        { 8.75000f, 15450 },
+        { 8.85000f, 15390 },
+        { 8.90000f, 15360 },
+        { 9.00000f, 15300 },
+        { 9.00500f, 15225 },
+        { 9.01000f, 15150 },
+        { 9.02000f, 15113 },
+        { 9.03000f, 15075 },
+        { 9.04000f, 15038 },
+        { 9.05000f, 15000 }
+    };
+    auto_vbr_bandwidth_knot const *knots;
+    int count, i;
+    double t;
+
+    if (q < 8.195f) {
+        knots = high;
+        count = (int) dimension_of(high);
+        gfp->samplerate_out = 44100;
+    }
+    else {
+        knots = low;
+        count = (int) dimension_of(low);
+        gfp->samplerate_out = 32000;
+    }
+    for (i = 1; i < count - 1 && q > knots[i].q; ++i) {
+    }
+    t = ((double) q - knots[i - 1].q) / (knots[i].q - knots[i - 1].q);
+    t = Max(0.0, Min(1.0, t));
+    gfp->lowpassfreq = (int) (knots[i - 1].lowpass + t
+        * (knots[i].lowpass - knots[i - 1].lowpass) + 0.5);
+}
+
 static int
 init_params(lame_global_flags * gfp)
 {
@@ -581,6 +721,10 @@ init_params(lame_global_flags * gfp)
     int     i;
     int     j;
 	int regular_vbr = 0;
+    float auto_vbr_public_q = 0;
+    int auto_vbr_active = 0;
+    int auto_vbr_native_q = 0;
+    double auto_vbr_native_frac = 0;
     lame_internal_flags *const gfc = gfp->internal_flags;
     SessionConfig_t *cfg;
 
@@ -727,6 +871,11 @@ init_params(lame_global_flags * gfp)
             gfp->VBR_mean_bitrate_kbps = Min(gfp->VBR_mean_bitrate_kbps, 320);
         }
     }
+    auto_vbr_public_q = (float) (gfp->VBR_q + gfp->VBR_q_frac);
+    auto_vbr_active = regular_vbr && cfg->channels_out == 2 && !cfg->free_format
+        && gfp->samplerate_in >= 44100 && gfp->samplerate_out == 0
+        && gfp->lowpassfreq == 0 && auto_vbr_public_q > 4.0f
+        && auto_vbr_public_q <= 9.05f;
     /* mapping VBR scale to internal VBR quality settings */
     if (gfp->samplerate_out == 0 && (cfg->vbr == vbr_mtrh)) {
         double const qval = regular_vbr ? (float)(gfp->VBR_q + gfp->VBR_q_frac) : gfp->VBR_q + gfp->VBR_q_frac;
@@ -772,6 +921,16 @@ init_params(lame_global_flags * gfp)
         }
     }
 
+    if (auto_vbr_active) {
+        /* Retain native API/tag quality; use the requested public quality
+         * directly for the psychoacoustic preset at the selected bandwidth. */
+        auto_vbr_native_q = gfp->VBR_q;
+        auto_vbr_native_frac = gfp->VBR_q_frac;
+        auto_vbr_bandwidth(gfp, auto_vbr_public_q);
+        gfp->VBR_q = (int) auto_vbr_public_q;
+        gfp->VBR_q_frac = auto_vbr_public_q - gfp->VBR_q;
+    }
+
     /****************************************************************/
     /* if a filter has not been enabled, see if we should add one: */
     /****************************************************************/
@@ -805,6 +964,10 @@ init_params(lame_global_flags * gfp)
         if (gfp->mode == MONO && (cfg->vbr == vbr_off || cfg->vbr == vbr_abr))
             lowpass *= 1.5;
 
+#if LAME_ENABLE_MP3X
+        if (gfp->mp3x_enabled && cfg->vbr != vbr_off && cfg->vbr != vbr_abr)
+            lowpass = Max(lowpass, optimum_lowpass(64));
+#endif
         gfp->lowpassfreq = lowpass;
     }
 
@@ -1043,6 +1206,10 @@ init_params(lame_global_flags * gfp)
                 gfc->sv_qnt.sfb21_extra = 0;
             else
                 gfc->sv_qnt.sfb21_extra = (cfg->samplerate_out > 44000);
+#if LAME_ENABLE_MP3X
+            if (gfp->mp3x_enabled && cfg->channels_out == 2 && !gfp->experimentalY)
+                gfc->sv_qnt.sfb21_extra = 1;
+#endif
 
             break;
 
@@ -1052,8 +1219,14 @@ init_params(lame_global_flags * gfp)
             /*  no sfb21 extra with CBR code
              */
             gfc->sv_qnt.sfb21_extra = 0;
-
-
+            /* The top long/short band has no transmitted scalefactor.
+             * Include it in the error model and legal quantizer search. */
+            if (cfg->channels_out == 2 && !cfg->free_format && !gfp->mp3pro_enabled
+#if LAME_ENABLE_MP3PRO
+                && !gfc->mp3pro_provider
+#endif
+                )
+                gfc->sv_qnt.sfb21_extra = 1;
 
             if (cfg->vbr == vbr_off)
                 (void) lame_set_VBR_mean_bitrate_kbps(gfp, gfp->brate);
@@ -1147,6 +1320,16 @@ init_params(lame_global_flags * gfp)
 
     /* initialize maximum-quality settings */
     lame_init_maximum_quality(gfp);
+
+    /* Disable only pseudo half-step shaping for regular low-rate CBR/ABR. */
+    if (!cfg->free_format && !gfp->mp3pro_enabled
+#if LAME_ENABLE_MP3PRO
+        && !gfc->mp3pro_provider
+#endif
+        && ((cfg->vbr == vbr_off && cfg->avg_bitrate <= 128)
+            || (cfg->vbr == vbr_abr && cfg->vbr_avg_bitrate_kbps <= 128))) {
+        gfc->sv_qnt.substep_shaping &= ~SUBSTEP_HALF_STEP;
+    }
 
 
     /*  automatic ATH adjustment on
@@ -1339,6 +1522,10 @@ init_params(lame_global_flags * gfp)
             ERRORF(gfc, "Error: cannot initialize LAME-X sample rate converter\n");
             return -1;
         }
+    }
+    if (auto_vbr_active) {
+        gfp->VBR_q = auto_vbr_native_q;
+        gfp->VBR_q_frac = auto_vbr_native_frac;
     }
     /* updating lame internal flags finished successful */
     gfc->lame_init_params_successful = 1;
@@ -2213,6 +2400,10 @@ lame_encode_buffer_template(lame_global_flags * gfp,
     gfc = gfp->internal_flags;
     if (!is_lame_internal_flags_valid(gfc))
         return -3;
+    if (gfc->sv_enc.flush_output)
+        return -3;
+    if (nsamples > 0)
+        gfc->sv_enc.flush_kind = 0;
     if (nsamples == 0)
         return 0;
     if (nsamples < 0)
@@ -2487,15 +2678,14 @@ lame_encode_buffer_interleaved_int(lame_t gfp,
   (\c lame_set_nogap_total(), \c lame_set_nogap_currentindex()).
 
   \param gfp             the encoder instance.
-  \param mp3buffer       where the remaining MP3 data is written. At least
-                         7200 bytes, which holds everything a flush can write.
-  \param mp3buffer_size  size of \a mp3buffer in bytes. 0 means that LAME
-                         does not check the size.
+  \param mp3buffer       where the remaining MP3 data is written.
+  \param mp3buffer_size  size of \a mp3buffer in bytes. The public flush
+                         function supports bounded chunks for stereo CBR/ABR.
   \return the number of bytes written to \a mp3buffer, which can be 0. A
           negative value on failure. -3 if the instance is not usable.
 */
-int
-lame_encode_flush_nogap(lame_global_flags * gfp, unsigned char *mp3buffer, int mp3buffer_size)
+static int
+flush_nogap_complete(lame_global_flags * gfp, unsigned char *mp3buffer, int mp3buffer_size)
 {
     int     rc = -3;
     if (is_lame_global_flags_valid(gfp)) {
@@ -2505,11 +2695,24 @@ lame_encode_flush_nogap(lame_global_flags * gfp, unsigned char *mp3buffer, int m
             && !gfc->mp3pro_provider
 #endif
         ) {
+            int queued = 0;
+            if (gfc->sv_enc.lookahead_count) {
+                int const limit = mp3buffer_size == 0 ? INT_MAX : mp3buffer_size;
+                queued = lookahead_drain(gfc, mp3buffer, limit);
+                if (queued < 0)
+                    return queued;
+                mp3buffer += queued;
+                if (mp3buffer_size > 0)
+                    mp3buffer_size = queued == mp3buffer_size ? -1 : mp3buffer_size - queued;
+            }
             flush_bitstream(gfc);
             /* if user specifed buffer size = 0, dont check size */
             if (mp3buffer_size == 0)
                 mp3buffer_size = INT_MAX;
             rc = copy_buffer(gfc, mp3buffer, mp3buffer_size, 1);
+            if (rc >= 0)
+                rc += queued;
+
             save_gain_values(gfc);
         }
     }
@@ -2544,6 +2747,9 @@ lame_init_bitstream(lame_global_flags * gfp)
             && !gfc->mp3pro_provider
 #endif
         ) {
+            if (gfc->sv_enc.flush_output)
+                return -3;
+            gfc->sv_enc.flush_kind = 0;
             gfc->ov_enc.frame_number = 0;
 
             if (gfp->write_id3tag_automatic) {
@@ -2617,8 +2823,8 @@ calc_mp3buffer_size_remaining( int mp3buffer_size, int mp3count)
   \return the number of bytes written to \a mp3buffer, which can be 0. A
           negative value on failure. -3 if the instance is not usable.
 */
-int
-lame_encode_flush(lame_global_flags * gfp, unsigned char *mp3buffer, int mp3buffer_size)
+static int
+flush_complete(lame_global_flags * gfp, unsigned char *mp3buffer, int mp3buffer_size)
 {
     lame_internal_flags *gfc;
     SessionConfig_t const *cfg;
@@ -2680,8 +2886,11 @@ lame_encode_flush(lame_global_flags * gfp, unsigned char *mp3buffer, int mp3buff
             return LAME_INTERNALERROR;
     }
 #endif
+    esv->lookahead_flushing = 1;
     while (frames_left > 0 && imp3 >= 0) {
-        int const frame_num = gfc->ov_enc.frame_number;
+        int const frame_num = gfc->ov_enc.frame_number
+            + esv->lookahead_count
+            ;
         int     bunch = mf_needed - esv->mf_size;
 
         bunch *= resample_ratio;
@@ -2702,11 +2911,22 @@ lame_encode_flush(lame_global_flags * gfp, unsigned char *mp3buffer, int mp3buff
         {   /* even a single pcm sample can produce several frames!
              * for example: 1 Hz input file resampled to 8 kHz mpeg2.5
              */
-            int const new_frames = gfc->ov_enc.frame_number - frame_num;
+            int const new_frames = gfc->ov_enc.frame_number
+                + esv->lookahead_count
+                - frame_num;
             if (new_frames > 0)
                 frames_left -=  new_frames;
         }
     }
+    if (imp3 >= 0 && esv->lookahead_count > 0) {
+        imp3 = lookahead_drain(gfc, mp3buffer,
+                           calc_mp3buffer_size_remaining(mp3buffer_size, mp3count));
+        if (imp3 > 0) {
+            mp3buffer += imp3;
+            mp3count += imp3;
+        }
+    }
+    esv->lookahead_flushing = 0;
 #if LAME_ENABLE_MP3PRO
     if (imp3 >= 0 && gfc->mp3pro_stream && mp3pro_stream_finish(gfc) < 0)
         imp3 = LAME_INTERNALERROR;
@@ -2752,6 +2972,83 @@ lame_encode_flush(lame_global_flags * gfp, unsigned char *mp3buffer, int mp3buff
         mp3count += imp3;
     }
     return mp3count;
+}
+
+/** \internal \brief Finalize the queued stream once and deliver bounded chunks.
+ * \param gfp Encoder; \param mp3buffer Destination; \param size Capacity;
+ * \param kind Normal (1) or gapless segment (2); \return bytes or error.
+ * Allocation happens before finalization; closing frees any undelivered bytes. */
+static int
+flush_staged(lame_global_flags *gfp, unsigned char *mp3buffer, int size, int kind)
+{
+    lame_internal_flags *gfc;
+    EncStateVar_t *esv;
+    int n;
+    enum { STAGE_CAPACITY = (LOOKAHEAD_FRAMES + 8) * 1441 + 7200 };
+    if (!is_lame_global_flags_valid(gfp))
+        return -3;
+    gfc = gfp->internal_flags;
+    if (!is_lame_internal_flags_valid(gfc))
+        return -3;
+    esv = &gfc->sv_enc;
+    if (!mp3buffer || size < 0)
+        return -1;
+    if (!esv->flush_output) {
+        unsigned char *data;
+        if (esv->flush_kind == kind)
+            return 0;
+        if (gfc->cfg.free_format || gfc->cfg.channels_out != 2
+            || (gfc->cfg.vbr != vbr_off && gfc->cfg.vbr != vbr_abr
+#if LAME_ENABLE_MP3X
+                && !gfc->mp3x_enabled
+#endif
+                )
+#if LAME_ENABLE_MP3PRO
+            || gfc->mp3pro_stream || gfc->mp3pro_provider
+#endif
+            )
+            return kind == 1 ? flush_complete(gfp, mp3buffer, size)
+                : flush_nogap_complete(gfp, mp3buffer, size);
+        data = (unsigned char *)malloc(STAGE_CAPACITY);
+        if (!data)
+            return -2;
+        n = kind == 1 ? flush_complete(gfp, data, STAGE_CAPACITY)
+            : flush_nogap_complete(gfp, data, STAGE_CAPACITY);
+        if (n < 0) {
+            free(data);
+            return n;
+        }
+        esv->flush_output = data;
+        esv->flush_size = n;
+        esv->flush_offset = 0;
+        esv->flush_kind = kind;
+    }
+    else if (esv->flush_kind != kind)
+        return -3;
+    /* A legacy size of zero is not a license to overflow the old 7200 byte buffer. */
+    n = Min(size ? size : 7200, esv->flush_size - esv->flush_offset);
+    memcpy(mp3buffer, esv->flush_output + esv->flush_offset, n);
+    esv->flush_offset += n;
+    if (esv->flush_offset == esv->flush_size) {
+        free(esv->flush_output);
+        esv->flush_output = NULL;
+        esv->flush_size = esv->flush_offset = 0;
+    }
+    return n;
+}
+
+/** Finalize and return the next chunk; repeat until zero. */
+int
+lame_encode_flush(lame_global_flags *gfp, unsigned char *mp3buffer, int size)
+{
+    return flush_staged(gfp, mp3buffer, size, 1);
+}
+
+/** Finalize a gapless segment and return the next chunk; repeat until zero. */
+int
+lame_encode_flush_nogap(lame_global_flags *gfp, unsigned char *mp3buffer, int size)
+{
+    return flush_staged(gfp, mp3buffer, size, 2);
 }
 
 /*! Release an encoder instance and everything it allocated. */
@@ -2822,7 +3119,10 @@ lame_close(lame_global_flags * gfp)
 int
 lame_encode_finish(lame_global_flags * gfp, unsigned char *mp3buffer, int mp3buffer_size)
 {
-    int const ret = lame_encode_flush(gfp, mp3buffer, mp3buffer_size);
+    int ret = lame_encode_flush(gfp, mp3buffer, mp3buffer_size);
+    if (ret >= 0 && is_lame_global_flags_valid(gfp) &&
+        gfp->internal_flags && gfp->internal_flags->sv_enc.flush_output)
+        ret = -1;
 
     (void) lame_close(gfp);
 

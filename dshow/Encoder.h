@@ -54,10 +54,10 @@ enum { MPEG1_SAMPLES_PER_FRAME = 1152, MPEG2_SAMPLES_PER_FRAME = 576 };
 #define MONO             3
 */
 
-#define OUT_BUFFER_SIZE             16384
-#define OUT_BUFFER_GUARD            8192
-
-#define OUT_BUFFER_MAX              (OUT_BUFFER_SIZE - OUT_BUFFER_GUARD)
+/* Keep the ordinary queue limit; reserve space for all staged flush bytes. */
+#define OUT_BUFFER_MAX              8192
+#define OUT_BUFFER_GUARD            LAME_MAXMP3BUFFER
+#define OUT_BUFFER_SIZE             (OUT_BUFFER_MAX + OUT_BUFFER_GUARD)
 
 typedef struct {
     DWORD   dwSampleRate;                   ///< output sample rate in Hz

@@ -99,6 +99,10 @@ ResvFrameBegin(lame_internal_flags * gfc, int *mean_bits)
 
     frameLength = getframebits(gfc);
     meanBits = (frameLength - cfg->sideinfo_len * 8) / cfg->mode_gr;
+#if LAME_ENABLE_MP3X
+    if (gfc->mp3x_enabled)
+        meanBits -= 8 * gfc->mp3x_packet_size / cfg->mode_gr;
+#endif
 #if LAME_ENABLE_MP3PRO
     if (gfc->mp3pro_provider)
         meanBits -= 8 * gfc->mp3pro_reserve_bytes;
@@ -256,6 +260,10 @@ ResvFrameEnd(lame_internal_flags * gfc, int mean_bits)
     int     over_bits;
 
     esv->ResvSize += mean_bits * cfg->mode_gr;
+#if LAME_ENABLE_MP3X
+    if (gfc->mp3x_enabled && cfg->disable_reservoir)
+        esv->ResvSize += 8 * gfc->mp3x_packet_size;
+#endif
 #if LAME_ENABLE_MP3PRO
     /* Reserved SBR bits are physical ancillary capacity, not core bits. */
     if (gfc->mp3pro_provider && cfg->disable_reservoir)
@@ -294,6 +302,10 @@ ResvFrameEnd(lame_internal_flags * gfc, int mean_bits)
     /* drain the rest into this frames ancillary data */
     l3_side->resvDrain_post += stuffingBits;
     esv->ResvSize -= stuffingBits;
+#if LAME_ENABLE_MP3X
+    if (gfc->mp3x_enabled && !cfg->disable_reservoir)
+        l3_side->resvDrain_post += 8 * gfc->mp3x_packet_size;
+#endif
 #if LAME_ENABLE_MP3PRO
     /* Reserved SBR bytes were excluded at frame begin; when a reservoir
      * is enabled they are physical post-data, not future main data. */

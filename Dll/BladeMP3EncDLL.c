@@ -403,6 +403,13 @@ mp3_buffer_size(lame_global_flags *gfp)
 
     if ( in_rate > 0 && out_rate > in_rate )
         ratio = (double) out_rate / in_rate;
+    /* The Blade API finalizes in one call. Reserve room for the queued
+     * stereo CBR/ABR frames as well as a normal encode block. */
+    if ( lame_get_mode( gfp ) != MONO &&
+         (lame_get_VBR( gfp ) == vbr_off || lame_get_VBR( gfp ) == vbr_abr) ) {
+        DWORD const normal = (DWORD)( 1.25 * samples * ratio + 7200 );
+        return normal > LAME_MAXMP3BUFFER ? normal : LAME_MAXMP3BUFFER;
+    }
     return (DWORD)( 1.25 * samples * ratio + 7200 );
 }
 
@@ -1007,7 +1014,7 @@ __declspec(dllexport) VOID		beVersion(PBE_VERSION pbeVersion)
     memset( pbeVersion->zHomepage, 0x00, BE_MAX_HOMEPAGE );
 
     //snprintf( pbeVersion->zHomepage, sizeof pbeVersion->zHomepage, "%s", "https://lame.sourceforge.io/" );
-    snprintf( pbeVersion->zHomepage, sizeof pbeVersion->zHomepage, "%s", "https://github.com/jukkapoiko/LAME-X-MP3-mp3PRO-encoder-Poikosoft" );
+    snprintf( pbeVersion->zHomepage, sizeof pbeVersion->zHomepage, "%s", "https://github.com/jukkapoiko/Poikosoft-LAME-X-MP3-MP3X-mp3PRO-encoder" );
     	
     	
 }

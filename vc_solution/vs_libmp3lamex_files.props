@@ -10,7 +10,8 @@
       <FavorSizeOrSpeed>Speed</FavorSizeOrSpeed>
       <AdditionalIncludeDirectories>../include;..;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>NDEBUG;_WINDOWS;WIN32;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+      <RuntimeLibrary Condition="'$(_LameMpg123RuntimeLibrary)'==''">MultiThreaded</RuntimeLibrary>
+      <RuntimeLibrary Condition="'$(_LameMpg123RuntimeLibrary)'!=''">$(_LameMpg123RuntimeLibrary)</RuntimeLibrary>
     </ClCompile>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
@@ -21,7 +22,8 @@
       <FavorSizeOrSpeed>Speed</FavorSizeOrSpeed>
       <AdditionalIncludeDirectories>../include;..;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>NDEBUG;_WINDOWS;WIN32;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+      <RuntimeLibrary Condition="'$(_LameMpg123RuntimeLibrary)'==''">MultiThreaded</RuntimeLibrary>
+      <RuntimeLibrary Condition="'$(_LameMpg123RuntimeLibrary)'!=''">$(_LameMpg123RuntimeLibrary)</RuntimeLibrary>
     </ClCompile>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
@@ -29,7 +31,8 @@
       <Optimization>Disabled</Optimization>
       <AdditionalIncludeDirectories>../include;..;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>_DEBUG;_WINDOWS;WIN32;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
+      <RuntimeLibrary Condition="'$(_LameMpg123RuntimeLibrary)'==''">MultiThreadedDebug</RuntimeLibrary>
+      <RuntimeLibrary Condition="'$(_LameMpg123RuntimeLibrary)'!=''">$(_LameMpg123RuntimeLibrary)</RuntimeLibrary>
     </ClCompile>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
@@ -37,7 +40,8 @@
       <Optimization>Disabled</Optimization>
       <AdditionalIncludeDirectories>../include;..;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>_DEBUG;_WINDOWS;WIN32;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
+      <RuntimeLibrary Condition="'$(_LameMpg123RuntimeLibrary)'==''">MultiThreadedDebug</RuntimeLibrary>
+      <RuntimeLibrary Condition="'$(_LameMpg123RuntimeLibrary)'!=''">$(_LameMpg123RuntimeLibrary)</RuntimeLibrary>
     </ClCompile>
   </ItemDefinitionGroup>
   <ItemGroup>
@@ -124,6 +128,7 @@
     <ClInclude Include="..\libmp3lamex\simd_dispatch.h" />
     <ClInclude Include="..\libmp3lamex\resampler.h" />
     <ClInclude Include="..\libmp3lamex\resampler_vector.inc" />
+    <ClInclude Include="..\libmp3lamex\mp3x_vector.inc" />
     <ClInclude Include="..\libmp3lamex\polyphase_window_float32.inc" />
     <ClInclude Include="..\libmp3lamex\polyphase_window_float64.inc" />
     <ClInclude Include="..\libmp3lamex\util.h" />
@@ -143,5 +148,6 @@
     <ClInclude Include="..\libmp3lamex\float64_vector.inc" />
     <ClInclude Include="..\mpglib\mpglib.h" />
     <ClInclude Include="..\include\lame.h" />
+    <ClInclude Include="..\include\lame_config.h" />
   </ItemGroup>
 </Project>

@@ -58,9 +58,11 @@ struct algo_s {
     const LAME_FLOAT *xr34orig;
     lame_internal_flags *gfc;
     gr_info *cod_info;
+    double  noise_scale;
     int     mingain_l;
     int     mingain_s[3];
 };
+
 
 
 
@@ -290,7 +292,7 @@ refine_vbr_scalefactor(const algo_t *that, const LAME_FLOAT *xr, const LAME_FLOA
 #if LAME_ENABLE_MP3PRO
           that->gfc->mp3pro_stream ||
 #endif
-          (that->gfc->cfg.version == 1 && !LAME_VR_NATIVE_VBR(that->gfc))) ||
+          (that->gfc->cfg.version == 1 && !LAME_NATIVE_VBR(that->gfc))) ||
         that->gfc->cfg.vbr != vbr_mtrh ||
        that->gfc->cfg.channels_in != that->gfc->cfg.channels_out ||
        that->cod_info->granule.block_type != NORM_TYPE || n < 3 ||
@@ -375,7 +377,8 @@ block_sf(algo_t * that, const LAME_FLOAT l3_xmin[SFBMAX], int vbrsf[SFBMAX], int
         if (sfb < psymax && w > 2) { /* mpeg2.5 at 8 kHz doesn't use all scalefactors, unused have width 2 */
             if (energy_above_cutoff[sfb]) {
                 cache.vs_max=(LAME_FLOAT)max_xr34;
-                m2 = find_scalefac_x34(&xr[j], &xr34_orig[j], l3_xmin[sfb], l, m1, impl, &that->gfc->qtables
+                LAME_FLOAT const local_limit = (LAME_FLOAT)(l3_xmin[sfb] * that->noise_scale);
+                m2 = find_scalefac_x34(&xr[j], &xr34_orig[j], local_limit, l, m1, impl, &that->gfc->qtables
                                       , &cache
                                       );
                 m2 = refine_vbr_scalefactor(that, &xr[j], &xr34_orig[j], l,
@@ -877,7 +880,7 @@ refine_vbr_gain_grid(const algo_t *that, const int target[SFBMAX],
     int b, offset, d;
     const uint8_t *range = max_range_long;
 
-    if(LAME_VR_NATIVE_VBR(that->gfc) || that->gfc->cfg.version != 1 || that->gfc->cfg.vbr != vbr_mtrh ||
+    if(LAME_NATIVE_VBR(that->gfc) || that->gfc->cfg.version != 1 || that->gfc->cfg.vbr != vbr_mtrh ||
        gi->granule.block_type != NORM_TYPE || gain0 <= 0 || gain0 >= 255)
         return;
 
@@ -1505,6 +1508,66 @@ typedef struct {
 
 /**
  * \internal
+ * \brief Finds the largest absolute PCM sample in a finite input interval.
+ * \param src First sample.
+ * \param n Number of samples.
+ * \param peak Maximum from preceding channels.
+ * \return Peak magnitude.
+ */
+static sample_t
+pcm_peak(const sample_t *src, int n, sample_t peak)
+{
+    sample_t p0 = peak, p1 = 0, p2 = 0, p3 = 0;
+    int i = 0;
+    for (; i + 3 < n; i += 4) {
+        sample_t const a0 = (sample_t)fabs((double)src[i]);
+        sample_t const a1 = (sample_t)fabs((double)src[i + 1]);
+        sample_t const a2 = (sample_t)fabs((double)src[i + 2]);
+        sample_t const a3 = (sample_t)fabs((double)src[i + 3]);
+        p0 = Max(p0, a0);
+        p1 = Max(p1, a1);
+        p2 = Max(p2, a2);
+        p3 = Max(p3, a3);
+    }
+    peak = Max(Max(p0, p1), Max(p2, p3));
+    for (; i < n; ++i) {
+        sample_t const a = (sample_t)fabs((double)src[i]);
+        peak = Max(peak, a);
+    }
+    return peak;
+}
+
+/**
+ * \internal
+ * \brief Tightens the granule's quantization noise limit near full scale,
+ *        without changing PCM gain.
+ * \param gfc Encoder.
+ * \param gr Granule index.
+ * \param first_ch First PCM channel.
+ * \param last_ch Last PCM channel (inclusive).
+ * \return Noise-limit multiplier in [0.44, 1].
+ */
+static double
+peak_noise_scale(const lame_internal_flags *gfc, int gr, int first_ch, int last_ch)
+{
+    EncStateVar_t const *s = &gfc->sv_enc;
+    int const first = Max(0, gr * SAMPLES_PER_GRANULE - MDCTDELAY);
+    int const last = Min(s->mf_size, (gr + 1) * SAMPLES_PER_GRANULE + MDCTDELAY);
+    double const full_scale = 32768.0;
+    double const onset = 0.88;
+    double const span = 0.12;
+    double const strength = 0.56;
+    sample_t peak = 0;
+    for (int c = first_ch; c <= last_ch; ++c) {
+        peak = pcm_peak(&s->mfbuf[c][s->mf_start + first], last - first, peak);
+    }
+    double const risk = Max(0.0, Min(1.0, ((double)peak / full_scale - onset) / span));
+    return 1.0 - strength * risk;
+}
+
+
+/**
+ * \internal
  * \brief Sets up the search of each granule and channel, and the budgets.
  *
  * \param gfc       the encoder.
@@ -1520,11 +1583,15 @@ setup_granules(lame_internal_flags * gfc, algo_t that_[2][2], const LAME_FLOAT x
     SessionConfig_t const *const cfg = &gfc->cfg;
     int const ngr = cfg->mode_gr;
     int const nch = cfg->channels_out;
+    int const peak_aware = LAME_NATIVE_VBR(gfc) && cfg->version == 1
+        && nch == 2 && !cfg->free_format;
+    int const ms = gfc->ov_enc.mode_ext == MPG_MD_MS_LR;
     int     gr, ch;
 
     /* set up some encoding parameters
      */
     for (gr = 0; gr < ngr; ++gr) {
+        double noise_scale = 0.0;
         bud->max_gr[gr] = 0;
         for (ch = 0; ch < nch; ++ch) {
             bud->max_ch[gr][ch] = max_bits[gr][ch];
@@ -1534,6 +1601,15 @@ setup_granules(lame_internal_flags * gfc, algo_t that_[2][2], const LAME_FLOAT x
             that_[gr][ch].gfc = gfc;
             that_[gr][ch].cod_info = &gfc->l3_side.tt[gr][ch];
             that_[gr][ch].xr34orig = xr34orig[gr][ch];
+            that_[gr][ch].noise_scale = 1.0;
+            if (peak_aware && max_bits[gr][ch] > 0
+                && !that_[gr][ch].cod_info->granule.mixed_block_flag) {
+                if (!ms || noise_scale == 0.0) {
+                    noise_scale = peak_noise_scale(gfc, gr, ms ? 0 : ch, ms ? 1 : ch);
+                }
+                /* Both M/S channels share the same PCM peak. */
+                that_[gr][ch].noise_scale = noise_scale;
+            }
             if (that_[gr][ch].cod_info->granule.block_type == SHORT_TYPE) {
                 that_[gr][ch].alloc = short_block_constrain;
             }

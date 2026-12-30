@@ -33,11 +33,14 @@
 #include "id3tag.h"
 #include "lame_global_flags.h"
 
+/* The selected CBR/ABR quality model is shared across this range. */
+#define LAME_LOW_RATE_QUALITY(rate) ((rate) >= 64 && (rate) <= 128)
+
 /* Ordinary native VBR uses its own quantization policy. */
 #if LAME_ENABLE_MP3PRO
-#define LAME_VR_NATIVE_VBR(gfc) ((gfc)->cfg.vbr == vbr_mtrh && !(gfc)->mp3pro_stream && !(gfc)->mp3pro_provider && !(gfc)->mp3pro_native_profile)
+#define LAME_NATIVE_VBR(gfc) ((gfc)->cfg.vbr == vbr_mtrh && !(gfc)->mp3pro_stream && !(gfc)->mp3pro_provider && !(gfc)->mp3pro_native_profile)
 #else
-#define LAME_VR_NATIVE_VBR(gfc) ((gfc)->cfg.vbr == vbr_mtrh)
+#define LAME_NATIVE_VBR(gfc) ((gfc)->cfg.vbr == vbr_mtrh)
 #endif
 
 #ifdef __cplusplus
@@ -86,8 +89,6 @@ extern  "C" {
 # define        SQRT2                   1.41421356237309504880
 #endif
 
-
-#define         CRC16_POLYNOMIAL        0x8005
 
 #define MAX_BITS_PER_CHANNEL 4095
 #define MAX_BITS_PER_GRANULE 7680
@@ -250,6 +251,22 @@ extern  "C" {
     } PsyResult_t;
 
 
+    /* Bounded, instance-owned psychoacoustic lookahead queue. */
+#define LOOKAHEAD_FRAMES 32
+#if LAME_ENABLE_MP3X
+#define MP3X_MAX_PACKET_BYTES 69 /* MXJ + packed header + body <=63 + CRC */
+#endif
+    typedef struct {
+        gr_granule granule[2][2];
+        III_psy_ratio masking[2][2];
+        LAME_FLOAT pe[2][2], ms_ratio[2], ath_adjust;
+        int padding, mode_ext;
+#if LAME_ENABLE_MP3X
+        uint8_t mp3x_packet[MP3X_MAX_PACKET_BYTES];
+        int mp3x_bitrate_index;
+#endif
+    } lookahead_frame;
+
     /* variables used by encoder.c */
     typedef struct {
         /* variables for newmdct.c */
@@ -274,6 +291,19 @@ extern  "C" {
 
         LAME_FLOAT   pefirbuf[19];
         
+        /* Keep just the planner inputs together in cache; the spectra and
+         * masking snapshots are accessed only for the current frame. */
+        double lookahead_demand[LOOKAHEAD_FRAMES];
+        int lookahead_bytes[LOOKAHEAD_FRAMES]; /* physical frame size */
+#if LAME_ENABLE_MP3X
+        int lookahead_mp3x_bytes[LOOKAHEAD_FRAMES]; /* reserved ancillary payload */
+#endif
+        lookahead_frame lookahead_queue[LOOKAHEAD_FRAMES];
+        int lookahead_head, lookahead_count, lookahead_pending, lookahead_flushing;
+        unsigned char *flush_output;
+        int flush_size, flush_offset, flush_kind;
+
+
         /* used for padding */
         int     frac_SpF;
         int     slot_lag;
@@ -311,6 +341,7 @@ extern  "C" {
         /* variables for reservoir.c */
         int     ResvSize;    /* in bits */
         int     ResvMax;     /* in bits */
+        int64_t reservoir_feedback_abr_credit; /* nominal minus physical frame bits, scaled by sample rate */
 
         sample_t *in_buffer_0;
         sample_t *in_buffer_1;
@@ -562,6 +593,7 @@ extern  "C" {
     typedef struct {
         LAME_FLOAT pow20[Q_MAX + Q_MAX2 + 1];
         LAME_FLOAT ipow20[Q_MAX];
+        double band_step_factor[Q_MAX + Q_MAX2 + 1];
         LAME_FLOAT pow43[PRECALC_SIZE];
         LAME_FLOAT q64_boundary[PRECALC_SIZE];
         simd_quantizer_dispatch_t simd;
@@ -602,11 +634,23 @@ extern  "C" {
 
         uint16_t _unused;
 
+#if LAME_ENABLE_MP3X
+        /* MP3X native hybrid-MDCT extension; no heap state. */
+        int mp3x_enabled, mp3x_packet_size;
+        uint8_t mp3x_packet[MP3X_MAX_PACKET_BYTES];
+        int mp3x_previous_cut;
+        int mp3x_cut[2][2]; /* short-line units, current input frame */
+        int64_t mp3x_abr_credit; /* exact physical rate debt in bit-Hz units */
+        double mp3x_abr_pe_mean;
+        int mp3x_vbr_slot_lag;
+        double mp3x_vbr_demand_scale; /* Provisional demand-noise allowance only. */
+#endif
+
 #if LAME_ENABLE_MP3PRO
         mp3pro_packet_provider_t mp3pro_provider;
         void *mp3pro_context;
         int mp3pro_reserve_bytes;
-        int mp3pro_native_profile; /* v7 full-rate MP3 selected by mp3PRO API */
+        int mp3pro_native_profile; /* full-rate MP3 selected by mp3PRO API */
         struct mp3pro_stream *mp3pro_stream;
 #endif
 

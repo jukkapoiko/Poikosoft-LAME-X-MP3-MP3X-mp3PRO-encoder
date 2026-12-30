@@ -21,7 +21,7 @@ LIBS = -lmp3lamex
 
 all: $(DLL_NAME).dll example.exe
 
-BladeMP3EncDLL.o: BladeMP3EncDLL.c BladeMP3EncDLL.h lametag_scan.h ../include/lame.h
+BladeMP3EncDLL.o: BladeMP3EncDLL.c BladeMP3EncDLL.h lametag_scan.h ../include/lame.h ../include/lame_config.h
 
 $(DLL_NAME).dll : $(OFILES)
 	$(LD) $(LFLAGS) $(OFILES) $(LIBS)

@@ -72,7 +72,7 @@ libmp3lamex_la_SOURCES = \
 noinst_HEADERS= \
 	float64_quantize.h \
 	float64_quantize.inc \
-	float64_vector.inc \
+	float64_vector.inc band_quant_vector.inc mp3x_vector.inc \
 	resampler.h \
 	resampler_vector.inc \
 	float32_vector.inc \

@@ -44,7 +44,6 @@
 #include "gain_analysis.h"
 #include "VbrTag.h"
 #include "bitstream.h"
-#include "tables.h"
 
 
 
@@ -248,9 +247,21 @@ drain_into_ancillary(lame_internal_flags * gfc, int remainingBits)
         }
     }
 
-    for (; remainingBits >= 1; remainingBits -= 1) {
-        putbits2(gfc, esv->ancillary_flag, 1);
-        esv->ancillary_flag ^= !cfg->disable_reservoir;
+    if (remainingBits > 0) {
+        /* Emit the same alternating (or constant) stuffing bits in groups.
+         * Even-length groups leave the next ancillary flag unchanged. */
+        unsigned int const pattern = cfg->disable_reservoir
+            ? (esv->ancillary_flag ? 0xFFFFFFu : 0u)
+            : (esv->ancillary_flag ? 0xAAAAAAu : 0x555555u);
+        while (remainingBits >= 24) {
+            putbits2(gfc, (int)pattern, 24);
+            remainingBits -= 24;
+        }
+        if (remainingBits > 0) {
+            putbits2(gfc, (int)(pattern >> (24 - remainingBits)), remainingBits);
+            esv->ancillary_flag ^= (remainingBits & 1) && !cfg->disable_reservoir;
+            remainingBits = 0;
+        }
     }
 
     assert(remainingBits == 0);
@@ -276,24 +287,18 @@ writeheader(lame_internal_flags * gfc, int val, int j)
 }
 
 
+/* CRC16 polynomial 0x8005, most-significant nibble first. Two table
+ * steps replace eight serial bit updates; only the low 16 bits matter. */
 static int
 CRC_update(int value, int crc)
 {
-    /* Shift the running CRC and the data through unsigned locals: crc grows past
-       bit 30 here, so the signed <<= 1 was a shift into/of the sign bit. The
-       tested bits (0x10000) and the polynomial XOR are unchanged, so the CRC is
-       identical. */
-    unsigned int uv = (unsigned int) value << 8;
-    unsigned int uc = (unsigned int) crc;
-    int     i;
-    for (i = 0; i < 8; i++) {
-        uv <<= 1;
-        uc <<= 1;
-
-        if (((uc ^ uv) & 0x10000))
-            uc ^= CRC16_POLYNOMIAL;
-    }
-    return (int) uc;
+    static const uint16_t nibble[16] = {
+        0x0000, 0x8005, 0x800f, 0x000a, 0x801b, 0x001e, 0x0014, 0x8011,
+        0x8033, 0x0036, 0x003c, 0x8039, 0x0028, 0x802d, 0x8027, 0x0022
+    };
+    unsigned int c = ((unsigned int)crc ^ ((unsigned int)value << 8)) & 0xffffu;
+    c = ((c << 4) ^ nibble[c >> 12]) & 0xffffu;
+    return (int)(((c << 4) ^ nibble[c >> 12]) & 0xffffu);
 }
 
 
@@ -488,43 +493,17 @@ huffman_coder_count1(lame_internal_flags * gfc, gr_info const *gi)
     assert(gi->huffman.count1table_select < 2);
 
     for (i = (gi->huffman.count1 - gi->huffman.big_values) / 4; i > 0; --i) {
-        int     huffbits = 0;
-        int     p = 0, v;
+        int const a = ix[0], b = ix[1], c = ix[2], d = ix[3];
+        int     p, huffbits;
 
-        v = ix[0];
-        if (v) {
-            p += 8;
-            if (xr[0] < 0.0)
-                huffbits++;
-            assert(v <= 1);
-        }
-
-        v = ix[1];
-        if (v) {
-            p += 4;
-            huffbits *= 2;
-            if (xr[1] < 0.0)
-                huffbits++;
-            assert(v <= 1);
-        }
-
-        v = ix[2];
-        if (v) {
-            p += 2;
-            huffbits *= 2;
-            if (xr[2] < 0.0)
-                huffbits++;
-            assert(v <= 1);
-        }
-
-        v = ix[3];
-        if (v) {
-            p++;
-            huffbits *= 2;
-            if (xr[3] < 0.0)
-                huffbits++;
-            assert(v <= 1);
-        }
+        assert((unsigned int)a <= 1 && (unsigned int)b <= 1 &&
+               (unsigned int)c <= 1 && (unsigned int)d <= 1);
+        p = (a << 3) | (b << 2) | (c << 1) | d;
+        /* Append one sign bit only for each nonzero coefficient. */
+        huffbits = a & (xr[0] < 0.0);
+        huffbits = (huffbits << b) | (b & (xr[1] < 0.0));
+        huffbits = (huffbits << c) | (c & (xr[2] < 0.0));
+        huffbits = (huffbits << d) | (d & (xr[3] < 0.0));
 
         ix += 4;
         xr += 4;
@@ -552,6 +531,25 @@ Huffmancode(lame_internal_flags * const gfc, const unsigned int table_select,
     if (!tableindex)
         return bits;
 
+    /* Non-escape tables need at most two sign bits. Emit one complete
+     * codeword rather than calling the bit writer separately for signs. */
+    if (tableindex <= 15u) {
+        unsigned int const xlen = h->xlen;
+        for (i = start; i < end; i += 2) {
+            unsigned int const x1 = gi->quant.l3_enc[i];
+            unsigned int const x2 = gi->quant.l3_enc[i + 1];
+            unsigned int const nz1 = x1 != 0u, nz2 = x2 != 0u;
+            unsigned int const idx = x1 * xlen + x2;
+            int const len = h->hlen[idx];
+            unsigned int const signs = ((nz1 & (gi->granule.xr[i] < 0.0)) << nz2)
+                | (nz2 & (gi->granule.xr[i + 1] < 0.0));
+            assert(x1 < xlen && x2 < xlen);
+            putbits2(gfc, (int)(((unsigned int)h->table[idx] << (nz1 + nz2)) | signs), len);
+            bits += len;
+        }
+        return bits;
+    }
+
     for (i = start; i < end; i += 2) {
         int16_t  cbits = 0;
         uint16_t xbits = 0;
@@ -569,7 +567,7 @@ Huffmancode(lame_internal_flags * const gfc, const unsigned int table_select,
             cbits--;
         }
 
-        if (tableindex > 15u) {
+        {
             /* use ESC-words */
             if (x1 >= 15u) {
                 uint16_t const linbits_x1 = x1 - 15u;
@@ -606,8 +604,12 @@ Huffmancode(lame_internal_flags * const gfc, const unsigned int table_select,
         assert(cbits <= MAX_LENGTH);
         assert(xbits <= MAX_LENGTH);
 
-        putbits2(gfc, h->table[x1], cbits);
-        putbits2(gfc, (int)ext, xbits);
+        if (cbits + xbits < MAX_LENGTH - 2)
+            putbits2(gfc, (int)(((unsigned int)h->table[x1] << xbits) | ext), cbits + xbits);
+        else {
+            putbits2(gfc, h->table[x1], cbits);
+            putbits2(gfc, (int)ext, xbits);
+        }
         bits += cbits + xbits;
     }
     return bits;
@@ -898,6 +900,32 @@ format_bitstream(lame_internal_flags * gfc)
     l3_side = &gfc->l3_side;
 
     bitsPerFrame = getframebits(gfc);
+#if LAME_ENABLE_MP3X
+    if (gfc->mp3x_enabled) {
+        int gr, ch, payload_bits = 0, align;
+        int const packet_size = gfc->mp3x_packet_size;
+        for (gr = 0; gr < cfg->mode_gr; ++gr) {
+            for (ch = 0; ch < cfg->channels_out; ++ch) {
+                gr_info const *const gi = &l3_side->tt[gr][ch];
+                payload_bits += gi->huffman.part2_3_length + gi->quant.part2_length;
+            }
+        }
+        align = (8 - (payload_bits & 7)) & 7;
+        /* All validation is done before the bitstream or reservoir pointers
+         * are touched. Both MPEG-1 granules participate in the boundary. */
+        if (cfg->mode_gr != 2 || cfg->version != 1 ||
+            (cfg->disable_reservoir && (l3_side->main_data_begin || l3_side->resvDrain_pre)) ||
+            l3_side->main_data_begin < 0 || l3_side->main_data_begin > 511 ||
+            packet_size < 7 || packet_size > MP3X_MAX_PACKET_BYTES ||
+            memcmp(gfc->mp3x_packet, "MXJ", 3) ||
+            (gfc->mp3x_packet[3] >> 6) != 2 ||
+            (gfc->mp3x_packet[3] & 63) + 6 != packet_size ||
+            l3_side->resvDrain_post < align + 8 * packet_size) {
+            esv->internal_error = 1;
+            return LAME_INTERNALERROR;
+        }
+    }
+#endif
 #if LAME_ENABLE_MP3PRO
     if (gfc->mp3pro_provider) {
         int payload_bits = 0;
@@ -941,6 +969,27 @@ format_bitstream(lame_internal_flags * gfc)
             putbits2(gfc, 0, pro_align);
         for (i = 0; i < pro_bytes; ++i)
             putbits2(gfc, pro_packet[i], 8);
+        while (rest >= 8) {
+            putbits2(gfc, 0, 8);
+            rest -= 8;
+        }
+        if (rest)
+            putbits2(gfc, 0, rest);
+    } else
+#endif
+#if LAME_ENABLE_MP3X
+    if (gfc->mp3x_enabled) {
+        int i, payload_bits = bits - 8 * cfg->sideinfo_len;
+        int const align = (8 - (payload_bits & 7)) & 7;
+        int rest = l3_side->resvDrain_post - align - 8 * gfc->mp3x_packet_size;
+        /* Logical ancillary: immediately after the byte-aligned complete
+         * MPEG audio payload, before any discretionary reservoir stuffing.
+         * putbits2 inserts physical headers as needed, so data may cross
+         * physical frame boundaries without consuming another frame's bits. */
+        if (align)
+            putbits2(gfc, 0, align);
+        for (i = 0; i < gfc->mp3x_packet_size; ++i)
+            putbits2(gfc, gfc->mp3x_packet[i], 8);
         while (rest >= 8) {
             putbits2(gfc, 0, 8);
             rest -= 8;

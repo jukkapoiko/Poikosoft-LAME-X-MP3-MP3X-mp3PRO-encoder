@@ -18,12 +18,26 @@ typedef struct {
 	void (*window_head)(const LAME_FLOAT *, const LAME_FLOAT *, LAME_FLOAT *);
 	void (*alias)(LAME_FLOAT *, const LAME_FLOAT *, const LAME_FLOAT *);
 	void (*midside)(LAME_FLOAT *, LAME_FLOAT *, unsigned int);
+	void (*psy_peaks)(const LAME_FLOAT *, LAME_FLOAT *);
+#if LAME_ENABLE_MP3X
+    double (*mp3x_mismatch)(const double *, const double *, const double *, int, double, double);
+    int mp3x_mismatch_min;
+#endif
 } simd_dispatch_t;
 
 typedef struct {
+    void (*band_stats)(int, const LAME_FLOAT *, double *, double *, double *);
+    void (*band_power)(int, const LAME_FLOAT *, double *);
+    int (*band_distortion)(int, const LAME_FLOAT *, const int *, double,
+                          const LAME_FLOAT *, double *, double *);
+    unsigned int band_min;
+    int (*band_quantize)(int, const LAME_FLOAT *, const double *, double, double,
+                        const LAME_FLOAT *, int *, double *, double *);
 	void (*quantize)(unsigned int, LAME_FLOAT, const LAME_FLOAT *, int *, const LAME_FLOAT *);
 	LAME_FLOAT (*noise)(const LAME_FLOAT *, const LAME_FLOAT *, unsigned int, LAME_FLOAT, LAME_FLOAT, const LAME_FLOAT *, const LAME_FLOAT *, LAME_FLOAT);
-	unsigned int quantize_min;
+	LAME_FLOAT (*recon_noise)(const LAME_FLOAT *, const int *, unsigned int, LAME_FLOAT, const LAME_FLOAT *);
+    unsigned int recon_noise_min;
+    unsigned int quantize_min;
 	unsigned int noise_min;
 	int initialized;
 } simd_quantizer_dispatch_t;

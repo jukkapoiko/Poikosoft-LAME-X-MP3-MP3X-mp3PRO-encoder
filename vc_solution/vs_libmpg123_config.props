@@ -1,44 +1,98 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <PropertyGroup Label="UserMacros">
-    <!-- mpg123 configuration; set to true and adjust the path. The paths
-         below supply their own separator, so that Mpg123Path can be quoted
-         against spaces: a path quoted with a trailing backslash would
-         escape the closing quote. -->
-    <HaveMpg123>false</HaveMpg123>
-    <Mpg123Path>.\mpg123\$(Platform)</Mpg123Path>
+    <!-- Optional decoder: DLL keeps the original import-library workflow.
+         Static uses a separately built, matching libmpg123.lib. Paths must
+         not have a trailing backslash when quoted on the MSBuild command line. -->
+    <HaveMpg123 Condition="'$(HaveMpg123)'==''">false</HaveMpg123>
+    <Mpg123LinkMode Condition="'$(Mpg123LinkMode)'==''">DLL</Mpg123LinkMode>
+    <Mpg123Path Condition="'$(Mpg123Path)'==''">.\mpg123\$(Platform)</Mpg123Path>
+    <Mpg123HeaderPath Condition="'$(Mpg123HeaderPath)'=='' And '$(Mpg123LinkMode)'=='Static'">$(MSBuildThisFileDirectory)..\mpg123-headers</Mpg123HeaderPath>
+    <Mpg123HeaderPath Condition="'$(Mpg123HeaderPath)'==''">$(Mpg123Path)</Mpg123HeaderPath>
+    <Mpg123StaticLibrary Condition="'$(Mpg123StaticLibrary)'==''">$(Mpg123Path)\$(Configuration)\libmpg123.lib</Mpg123StaticLibrary>
+    <!-- The native Poikosoft library uses /MD or /MDd by default. Choose
+         Static for /MT or /MTd only if that is how libmpg123.lib was built. -->
+    <Mpg123StaticRuntime Condition="'$(Mpg123StaticRuntime)'==''">DLL</Mpg123StaticRuntime>
+    <Mpg123StaticDependencies Condition="'$(Mpg123StaticDependencies)'==''"></Mpg123StaticDependencies>
+    <Mpg123RequirePoikosoft Condition="'$(Mpg123RequirePoikosoft)'==''">true</Mpg123RequirePoikosoft>
+  </PropertyGroup>
+  <!-- All decoder-capable consumers and their static LAME library use the
+       same CRT. Only decoder-enabled projects import this property sheet;
+       encoder-only Blade, ACM and DirectShow builds retain their own CRT. -->
+  <PropertyGroup>
+    <_LameMpg123RuntimeLibrary Condition="'$(Configuration)'=='Debug'">MultiThreadedDebug</_LameMpg123RuntimeLibrary>
+    <_LameMpg123RuntimeLibrary Condition="'$(Configuration)'!='Debug'">MultiThreaded</_LameMpg123RuntimeLibrary>
+    <_LameMpg123RuntimeLibrary Condition="'$(HaveMpg123)'=='true' And '$(Mpg123LinkMode)'=='Static' And '$(Mpg123StaticRuntime)'=='DLL' And '$(Configuration)'=='Debug'">MultiThreadedDebugDLL</_LameMpg123RuntimeLibrary>
+    <_LameMpg123RuntimeLibrary Condition="'$(HaveMpg123)'=='true' And '$(Mpg123LinkMode)'=='Static' And '$(Mpg123StaticRuntime)'=='DLL' And '$(Configuration)'!='Debug'">MultiThreadedDLL</_LameMpg123RuntimeLibrary>
   </PropertyGroup>
   <ItemGroup>
     <BuildMacro Include="HaveMpg123">
       <Value>$(HaveMpg123)</Value>
     </BuildMacro>
+    <BuildMacro Include="Mpg123LinkMode">
+      <Value>$(Mpg123LinkMode)</Value>
+    </BuildMacro>
     <BuildMacro Include="Mpg123Path">
       <Value>$(Mpg123Path)</Value>
+    </BuildMacro>
+    <BuildMacro Include="Mpg123HeaderPath">
+      <Value>$(Mpg123HeaderPath)</Value>
+    </BuildMacro>
+    <BuildMacro Include="Mpg123StaticLibrary">
+      <Value>$(Mpg123StaticLibrary)</Value>
+    </BuildMacro>
+    <BuildMacro Include="Mpg123StaticRuntime">
+      <Value>$(Mpg123StaticRuntime)</Value>
+    </BuildMacro>
+    <BuildMacro Include="Mpg123StaticDependencies">
+      <Value>$(Mpg123StaticDependencies)</Value>
+    </BuildMacro>
+    <BuildMacro Include="Mpg123RequirePoikosoft">
+      <Value>$(Mpg123RequirePoikosoft)</Value>
     </BuildMacro>
   </ItemGroup>
   <ItemDefinitionGroup>
     <ClCompile>
-      <PreprocessorDefinitions Condition="'$(HaveMpg123)' == 'true'">HAVE_MPG123;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories Condition="'$(HaveMpg123)' == 'true'">$(Mpg123Path);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions Condition="'$(HaveMpg123)' == 'true' And '$(Mpg123RequirePoikosoft)' != 'false'">HAVE_MPG123;LAME_REQUIRE_POIKOSOFT_MPG123=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions Condition="'$(HaveMpg123)' == 'true' And '$(Mpg123RequirePoikosoft)' == 'false'">HAVE_MPG123;LAME_REQUIRE_POIKOSOFT_MPG123=0;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories Condition="'$(HaveMpg123)' == 'true'">$(Mpg123HeaderPath);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
-      <AdditionalLibraryDirectories Condition="'$(HaveMpg123)' == 'true'">$(IntDir);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies Condition="'$(HaveMpg123)' == 'true'">libmpg123-0.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalLibraryDirectories Condition="'$(HaveMpg123)' == 'true' And '$(Mpg123LinkMode)' == 'DLL'">$(IntDir);%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies Condition="'$(HaveMpg123)' == 'true' And '$(Mpg123LinkMode)' == 'DLL'">libmpg123-0.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies Condition="'$(HaveMpg123)' == 'true' And '$(Mpg123LinkMode)' == 'Static'">&quot;$(Mpg123StaticLibrary)&quot;;Shlwapi.lib;$(Mpg123StaticDependencies);%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
     <PreLinkEvent>
-      <!-- The distribution ships a .def and no import library, so one is built
-           here. Into this project's own $(IntDir): this sheet is shared by every
-           project that uses the decoder, and they are built in parallel, so a
-           single shared output would be written by all of them at once. -->
-      <Command Condition="'$(HaveMpg123)' == 'true' And '$(ConfigurationType)' != 'StaticLibrary' And '$(Platform)' == 'Win32'">lib.exe /nologo /def:"$(Mpg123Path)\libmpg123-0.def" /MACHINE:X86 /out:"$(IntDir)libmpg123-0.lib"</Command>
-      <Command Condition="'$(HaveMpg123)' == 'true' And '$(ConfigurationType)' != 'StaticLibrary' And '$(Platform)' == 'x64'">lib.exe /nologo /def:"$(Mpg123Path)\libmpg123-0.def" /MACHINE:X64 /out:"$(IntDir)libmpg123-0.lib"</Command>
+      <!-- Only DLL mode generates an import library from the distribution DEF.
+           Each project writes to its own IntDir to allow parallel builds. -->
+      <Command Condition="'$(HaveMpg123)' == 'true' And '$(Mpg123LinkMode)' == 'DLL' And '$(ConfigurationType)' != 'StaticLibrary' And '$(Platform)' == 'Win32'">lib.exe /nologo /def:"$(Mpg123Path)\libmpg123-0.def" /MACHINE:X86 /out:"$(IntDir)libmpg123-0.lib"</Command>
+      <Command Condition="'$(HaveMpg123)' == 'true' And '$(Mpg123LinkMode)' == 'DLL' And '$(ConfigurationType)' != 'StaticLibrary' And '$(Platform)' == 'x64'">lib.exe /nologo /def:"$(Mpg123Path)\libmpg123-0.def" /MACHINE:X64 /out:"$(IntDir)libmpg123-0.lib"</Command>
     </PreLinkEvent>
   </ItemDefinitionGroup>
-  <!-- The runtime library goes beside the binaries. Every project sharing this
-       output directory would otherwise copy it there, so the copy skips a file
-       that is already current rather than racing to rewrite it. -->
+  <!-- Fail before compilation or link instead of selecting a different library. -->
+  <Target Name="ValidateMpg123Configuration" BeforeTargets="PrepareForBuild"
+          Condition="'$(HaveMpg123)' == 'true'">
+    <Error Condition="'$(Mpg123LinkMode)' != 'DLL' And '$(Mpg123LinkMode)' != 'Static'"
+           Text="Mpg123LinkMode must be DLL or Static." />
+    <Error Condition="'$(Mpg123LinkMode)' == 'Static' And '$(Mpg123StaticRuntime)' != 'DLL' And '$(Mpg123StaticRuntime)' != 'Static'"
+           Text="Mpg123StaticRuntime must be DLL (/MD or /MDd) or Static (/MT or /MTd)." />
+    <Error Condition="'$(Mpg123RequirePoikosoft)' != 'true' And '$(Mpg123RequirePoikosoft)' != 'false'"
+           Text="Mpg123RequirePoikosoft must be true or false." />
+    <Error Condition="!Exists('$(Mpg123HeaderPath)\mpg123.h')"
+           Text="mpg123.h not found in Mpg123HeaderPath: $(Mpg123HeaderPath)" />
+    <Error Condition="'$(Mpg123RequirePoikosoft)' == 'true' And !Exists('$(Mpg123HeaderPath)\fmt123.h')"
+           Text="fmt123.h not found in Mpg123HeaderPath: $(Mpg123HeaderPath)" />
+    <Error Condition="'$(Mpg123LinkMode)' == 'Static' And '$(ConfigurationType)' != 'StaticLibrary' And !Exists('$(Mpg123StaticLibrary)')"
+           Text="Matching static mpg123 library not found: $(Mpg123StaticLibrary)" />
+    <Error Condition="'$(Mpg123LinkMode)' == 'DLL' And '$(ConfigurationType)' != 'StaticLibrary' And !Exists('$(Mpg123Path)\libmpg123-0.def')"
+           Text="libmpg123-0.def not found in Mpg123Path: $(Mpg123Path)" />
+    <Error Condition="'$(Mpg123LinkMode)' == 'DLL' And '$(ConfigurationType)' != 'StaticLibrary' And !Exists('$(Mpg123Path)\libmpg123-0.dll')"
+           Text="libmpg123-0.dll not found in Mpg123Path: $(Mpg123Path)" />
+  </Target>
+  <!-- Static mode has no mpg123 DLL to copy. Skip unchanged files in DLL mode
+       to avoid different projects in the same output directory racing. -->
   <Target Name="CopyMpg123Runtime" AfterTargets="Build"
-          Condition="'$(HaveMpg123)' == 'true' And '$(ConfigurationType)' != 'StaticLibrary'">
+          Condition="'$(HaveMpg123)' == 'true' And '$(Mpg123LinkMode)' == 'DLL' And '$(ConfigurationType)' != 'StaticLibrary'">
     <Copy SourceFiles="$(Mpg123Path)\libmpg123-0.dll" DestinationFolder="$(OutDir)"
           SkipUnchangedFiles="true" Retries="3" RetryDelayMilliseconds="200" />
   </Target>

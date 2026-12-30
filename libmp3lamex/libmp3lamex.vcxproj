@@ -69,6 +69,7 @@
     <ClInclude Include="float64_quantize.inc" />
     <ClInclude Include="float64_vector.inc" />
     <ClInclude Include="float32_vector.inc" />
+    <ClInclude Include="band_quant_vector.inc" />
     <ClInclude Include="newmdct.h" />
     <ClInclude Include="psymodel.h" />
     <ClInclude Include="quantize.h" />
@@ -80,6 +81,7 @@
     <ClInclude Include="simd_dispatch.h" />
     <ClInclude Include="resampler.h" />
     <ClInclude Include="resampler_vector.inc" />
+    <ClInclude Include="mp3x_vector.inc" />
     <ClInclude Include="polyphase_window_float32.inc" />
     <ClInclude Include="polyphase_window_float64.inc" />
     <ClInclude Include="util.h" />

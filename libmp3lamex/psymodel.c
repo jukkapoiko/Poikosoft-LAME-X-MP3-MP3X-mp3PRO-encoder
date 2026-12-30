@@ -238,10 +238,14 @@ psycho_loudness_approx(LAME_FLOAT const *energy, LAME_FLOAT const *eql_w)
 
 /* pow(10, (I1LIMIT + 1) / 16.0); */
 static const LAME_FLOAT ma_max_i1 = 3.6517412725483771;
+#if !LAME_USE_FLOAT32 || !defined(NDEBUG)
 /* pow(10, (I2LIMIT + 1) / 16.0); */
 static const LAME_FLOAT ma_max_i2 = 31.622776601683793;
+#endif
+#ifndef NDEBUG
 /* pow(10, (MLIMIT) / 10.0); */
 static const LAME_FLOAT ma_max_m  = 31.622776601683793;
+#endif
 
     /*This is the masking table:
        According to tonality, values are going from 0dB (TMN)
@@ -303,6 +307,49 @@ init_mask_add_max_values(void)
 
 
 
+/** Select the same integer logarithmic interval without calling libm.
+ * The binary32 limits are the first representable floats above each exact
+ * power of ten; the adjacent ratios are safely separated from the cut.
+ * For binary64, retain the original logarithm in a narrow neighborhood of
+ * a boundary to preserve the libm rounding decision. */
+static inline int
+mask_add_close_index(LAME_FLOAT ratio)
+{
+#if LAME_USE_FLOAT32
+    static const LAME_FLOAT boundaries[8] = {
+        1.1547820568084717, 1.3335214853286743, 1.539926528930664,
+        1.778279423713684, 2.05352520942688, 2.3713738918304443,
+        2.738419771194458, 3.1622776985168457
+    };
+#else
+    static const LAME_FLOAT boundaries[8] = {
+        1.1547819846894583, 1.333521432163324, 1.539926526059492,
+        1.7782794100389228, 2.0535250264571463, 2.371373705661655,
+        2.7384196342643614, 3.1622776601683795
+    };
+#endif
+    int i;
+    if (ratio < boundaries[4]) {
+        if (ratio < boundaries[2])
+            i = ratio < boundaries[1] ? (ratio >= boundaries[0]) : 2;
+        else
+            i = ratio < boundaries[3] ? 3 : 4;
+    }
+    else {
+        if (ratio < boundaries[6])
+            i = ratio < boundaries[5] ? 5 : 6;
+        else
+            i = ratio < boundaries[7] ? 7 : 8;
+    }
+#if !LAME_USE_FLOAT32
+    if ((i > 0 && ratio - boundaries[i - 1] < 1e-12) ||
+        (i < 8 && boundaries[i] - ratio < 1e-12) ||
+        ma_max_i1 - ratio < 1e-12)
+        return (int)FAST_LOG10_X(ratio, 16.0);
+#endif
+    return i;
+}
+
 /* addition of simultaneous masking   Naoki Shibata 2000/7 */
 /**
  * \brief Combine two masking contributions.
@@ -328,18 +375,14 @@ mask_add_close(LAME_FLOAT m1, LAME_FLOAT m2)
 
     LAME_FLOAT ratio;
 
-    if (m1 < 0)
-        m1 = 0;
-    if (m2 < 0)
-        m2 = 0;
     if (m1 <= 0)
-        return m2;
+        return m2 < 0 ? 0 : m2;
     if (m2 <= 0)
         return m1;
     ratio = Max(m1, m2) / Min(m1, m2);
     if (ratio >= ma_max_i1)
         return m1 + m2;
-    return (m1 + m2) * table2[(int) FAST_LOG10_X(ratio, 16.0)];
+    return (m1 + m2) * table2[mask_add_close_index(ratio)];
 }
 
 /** Combine distant maskers. The guard keeps the division's original
@@ -347,32 +390,29 @@ mask_add_close(LAME_FLOAT m1, LAME_FLOAT m2)
 static inline LAME_FLOAT
 mask_add_distant(LAME_FLOAT m1, LAME_FLOAT m2)
 {
-    if (m1 < 0)
-        m1 = 0;
-    if (m2 < 0)
-        m2 = 0;
     if (m1 <= 0)
-        return m2;
+        return m2 < 0 ? 0 : m2;
     if (m2 <= 0)
         return m1;
     {
         LAME_FLOAT const large = Max(m1, m2);
         LAME_FLOAT const small = Min(m1, m2);
 #if LAME_USE_FLOAT32
-        if (small >= FLT_MIN && large <= FLT_MAX) {
-            double const lo = (double) ma_max_i2 * (1.0 - 4.0 * FLT_EPSILON);
-            double const hi = (double) ma_max_i2 * (1.0 + 4.0 * FLT_EPSILON);
+        /* ma_max_i2 is an even binary32 cutoff. Its exact binary64
+         * midpoint with the previous float preserves the quotient's
+         * round-to-nearest-even decision without performing a division. */
+        return (double)large < (double)small * 31.622775077819824 ? m1 + m2 : large;
 #else
         if (small >= DBL_MIN && large <= DBL_MAX) {
             double const lo = ma_max_i2 * (1.0 - 4.0 * DBL_EPSILON);
             double const hi = ma_max_i2 * (1.0 + 4.0 * DBL_EPSILON);
-#endif
             if (large >= small * hi)
                 return large;
             if (large < small * lo)
                 return m1 + m2;
         }
         return large / small < ma_max_i2 ? m1 + m2 : large;
+#endif
     }
 }
 
@@ -1070,26 +1110,48 @@ vbrpsy_attack_detection(lame_internal_flags * gfc, const sample_t * const buffer
             en_short[0] += en_subshort[i];
         }
 
-        for (i = 0; i < 9; i++) {
-            LAME_FLOAT const *const pfe = pf + SAMPLES_PER_GRANULE / 9;
-            LAME_FLOAT   p = 1.;
-            for (; pf < pfe; pf++)
-                if (p < fabs(*pf))
-                    p = fabs(*pf);
-            psv->last_en_subshort[chn][i] = en_subshort[i + 3] = p;
-            en_short[1 + i / 3] += p;
-            if (p > en_subshort[i + 3 - 2]) {
-                assert(en_subshort[i + 3 - 2] > 0);
-                p = p / en_subshort[i + 3 - 2];
-            }
-            else if (en_subshort[i + 3 - 2] > p * 10.0) {
-                assert(p > 0);
-                p = en_subshort[i + 3 - 2] / (p * 10.0);
-            }
+        {
+            LAME_FLOAT peaks[9];
+            if (gfc->simd.psy_peaks)
+                gfc->simd.psy_peaks(pf, peaks);
             else {
-                p = 0.0;
+                for (i = 0; i < 9; ++i) {
+                    LAME_FLOAT const *const pfe = pf + SAMPLES_PER_GRANULE / 9;
+                    /* Independent maximum chains, with no change to the peak value. */
+                    LAME_FLOAT p = 1., p1 = 1., p2 = 1., p3 = 1.;
+                    for (; pfe - pf >= 4; pf += 4) {
+                        LAME_FLOAT const a = fabs(pf[0]), b = fabs(pf[1]);
+                        LAME_FLOAT const c = fabs(pf[2]), d = fabs(pf[3]);
+                        if (p < a) p = a;
+                        if (p1 < b) p1 = b;
+                        if (p2 < c) p2 = c;
+                        if (p3 < d) p3 = d;
+                    }
+                    p = Max(Max(p, p1), Max(p2, p3));
+                    for (; pf < pfe; ++pf) {
+                        LAME_FLOAT const a = fabs(*pf);
+                        if (p < a) p = a;
+                    }
+                    peaks[i] = p;
+                }
             }
-            attack_intensity[i + 3] = p;
+            for (i = 0; i < 9; i++) {
+                LAME_FLOAT p = peaks[i];
+                psv->last_en_subshort[chn][i] = en_subshort[i + 3] = p;
+                en_short[1 + i / 3] += p;
+                if (p > en_subshort[i + 3 - 2]) {
+                    assert(en_subshort[i + 3 - 2] > 0);
+                    p = p / en_subshort[i + 3 - 2];
+                }
+                else if (en_subshort[i + 3 - 2] > p * 10.0) {
+                    assert(p > 0);
+                    p = en_subshort[i + 3 - 2] / (p * 10.0);
+                }
+                else {
+                    p = 0.0;
+                }
+                attack_intensity[i + 3] = p;
+            }
         }
 
         /* pulse like signal detection for fatboy.wav and so on */
@@ -2394,6 +2456,13 @@ psymodel_init(lame_global_flags const *gfp)
         if (core_q < 4) {
             sk_l = sk_s = sk[0];
         }
+#if LAME_ENABLE_MP3X
+        else if (gfp->mp3x_enabled && cfg->vbr == vbr_mtrh) {
+            /* Interpolate towards the next V-quality partition threshold.
+             * Preserve the historical behavior for ordinary MP3 and CBR/ABR. */
+            sk_l = sk_s = sk[core_q] + gfp->VBR_q_frac * (sk[core_q + 1] - sk[core_q]);
+        }
+#endif
         else {
             sk_l = sk_s = sk[core_q] + gfp->VBR_q_frac * (sk[core_q] - sk[core_q + 1]);
         }

@@ -16,9 +16,11 @@
 #if defined(__GNUC__) || defined(__clang__)
 #define PRO_SSE2 __attribute__((target("sse2"),force_align_arg_pointer))
 #define PRO_AVX __attribute__((target("avx"),force_align_arg_pointer))
+#define PRO_AVX2 __attribute__((target("avx2"),force_align_arg_pointer))
 #else
 #define PRO_SSE2
 #define PRO_AVX
+#define PRO_AVX2
 #endif
 #endif
 
@@ -59,6 +61,8 @@ struct mp3pro_simd_dispatch {
 	void (*patch_mean)(const double [18][64], double *, int, int, int, int);
 	void (*energy)(const double [18][64], double [18][64],
 	               const double *, const double *, int, int, int, int);
+    void (*wave_score)(const signed char *, double, const double *, const double *,
+                       const double *, const double *, const double *, int, int, double *, double *);
 };
 
 struct tonal_state {
@@ -216,6 +220,36 @@ static void fft128(const struct mp3pro_encoder *enc, struct complex64 x[128]) {
 }
 
 #if PRO_X86
+/** \internal
+ * Transform 128 complex values using the scalar butterfly operation order.
+ * \param enc Encoder with initialized twiddles.
+ * \param x In-place FFT input and output.
+ * \return Nothing.
+ */
+static PRO_SSE2 void fft128_sse2(const struct mp3pro_encoder *enc, struct complex64 x[128])
+{
+    __m128d sign = _mm_set_pd(0.0, -0.0);
+
+    fft128_reorder(x);
+    for (int half = 1; half <= 64; half *= 2) {
+        const struct complex64 *w = enc->fft_twiddle + half - 1;
+
+        for (int i = 0; i < 128; i += 2 * half) {
+            for (int j = 0; j < half; ++j) {
+                __m128d a = _mm_loadu_pd(&x[i + j].r);
+                __m128d b = _mm_loadu_pd(&x[i + j + half].r);
+                __m128d v = _mm_loadu_pd(&w[j].r);
+                __m128d r = _mm_mul_pd(b, _mm_unpacklo_pd(v, v));
+                __m128d q = _mm_mul_pd(_mm_shuffle_pd(b, b, 1), _mm_unpackhi_pd(v, v));
+
+                b = _mm_add_pd(r, _mm_xor_pd(q, sign));
+                _mm_storeu_pd(&x[i + j].r, _mm_add_pd(a, b));
+                _mm_storeu_pd(&x[i + j + half].r, _mm_sub_pd(a, b));
+            }
+        }
+    }
+}
+
 /** Two adjacent complex butterflies in parallel. Each real and imaginary
  * component uses the same multiply, add and subtract as the scalar FFT. */
 static PRO_AVX void fft128_avx(const struct mp3pro_encoder *enc, struct complex64 x[128]) {
@@ -361,6 +395,11 @@ static PRO_AVX void energy_avx(const double patch[18][64], double out[18][64],
 #endif
 
 #if PRO_X86
+static PRO_SSE2 void
+patch_stats_sse2(const struct mp3pro_encoder *, const struct tonal_state *,
+                 const struct complex64 [32][64], const struct complex64 *,
+                 const struct complex64 *, const double [4], const double [4],
+                 struct prediction_stats [4][64]);
 static PRO_AVX void
 patch_stats_avx(const struct mp3pro_encoder *, const struct tonal_state *,
                 const struct complex64 [32][64], const struct complex64 *,
@@ -368,16 +407,27 @@ patch_stats_avx(const struct mp3pro_encoder *, const struct tonal_state *,
                 struct prediction_stats [4][64]);
 #endif
 
-/** Resolve SBR kernels once. The AVX2 tier reuses the non-fused AVX kernels.
+static void wave_score_scalar(const signed char *, double, const double *, const double *,
+                              const double *, const double *, const double *, int, int, double *, double *);
+#if PRO_X86
+static PRO_SSE2 void wave_score_sse2(const signed char *, double, const double *, const double *,
+                                     const double *, const double *, const double *, int, int, double *, double *);
+static PRO_AVX void wave_score_avx(const signed char *, double, const double *, const double *,
+                                   const double *, const double *, const double *, int, int, double *, double *);
+static PRO_AVX2 void wave_score_avx2(const signed char *, double, const double *, const double *,
+                                     const double *, const double *, const double *, int, int, double *, double *);
+#endif
+
+/** Resolve SBR kernels once. The AVX2 tier retains non-fused arithmetic.
  * The caller supplies the existing CPU/OS-validated core tier, not a second
  * hardware detection or an independently mutable policy. */
 void mp3pro_encoder_set_simd(struct mp3pro_encoder *enc, int tier) {
 	static const struct mp3pro_simd_dispatch profiles[] = {
-		{ window_scalar, fft128, NULL, patch_mean_scalar, energy_scalar },
+		{ window_scalar, fft128, NULL, patch_mean_scalar, energy_scalar, wave_score_scalar },
 #if PRO_X86
-		{ window_sse2, fft128, NULL, patch_mean_sse2, energy_sse2 },
-		{ window_avx, fft128_avx, patch_stats_avx, patch_mean_avx, energy_avx },
-		{ window_avx, fft128_avx, patch_stats_avx, patch_mean_avx, energy_avx },
+		{ window_sse2, fft128_sse2, patch_stats_sse2, patch_mean_sse2, energy_sse2, wave_score_sse2 },
+		{ window_avx, fft128_avx, patch_stats_avx, patch_mean_avx, energy_avx, wave_score_avx },
+		{ window_avx, fft128_avx, patch_stats_avx, patch_mean_avx, energy_avx, wave_score_avx2 },
 #endif
 	};
 	if((unsigned int)tier >= sizeof(profiles) / sizeof(profiles[0]))
@@ -552,6 +602,194 @@ static double chirp_target(const struct mp3pro_encoder *enc,
     *extra = row[j][5];
     return bw < .015625 ? 0 : fmin(bw, .99609375);
 }
+
+#if PRO_X86
+#if defined(__GNUC__) || defined(__clang__)
+#define PRO_SSE2_INLINE static inline __attribute__((target("sse2"),always_inline))
+#elif defined(_MSC_VER)
+#define PRO_SSE2_INLINE static __forceinline
+#else
+#define PRO_SSE2_INLINE static inline
+#endif
+
+struct complex2 {
+    __m128d r, i;
+};
+
+/** \internal
+ * Add complex numbers independently in both lanes.
+ * \param a,b Operands.
+ * \return Lane-wise complex sum.
+ */
+PRO_SSE2_INLINE struct complex2
+complex2_add(struct complex2 a, struct complex2 b)
+{
+    struct complex2 c = { _mm_add_pd(a.r, b.r), _mm_add_pd(a.i, b.i) };
+    return c;
+}
+
+/** \internal
+ * Multiply complex numbers independently in both lanes.
+ * \param a,b Operands.
+ * \return Lane-wise complex product.
+ */
+PRO_SSE2_INLINE struct complex2
+complex2_mul(struct complex2 a, struct complex2 b)
+{
+    struct complex2 c = {
+        _mm_sub_pd(_mm_mul_pd(a.r, b.r), _mm_mul_pd(a.i, b.i)),
+        _mm_add_pd(_mm_mul_pd(a.r, b.i), _mm_mul_pd(a.i, b.r))
+    };
+    return c;
+}
+
+/** \internal
+ * Scale complex numbers by real scalars.
+ * \param a Complex input lanes.
+ * \param b Real scale lanes.
+ * \return Lane-wise scaled values.
+ */
+PRO_SSE2_INLINE struct complex2
+complex2_scale(struct complex2 a, __m128d b)
+{
+    struct complex2 c = { _mm_mul_pd(a.r, b), _mm_mul_pd(a.i, b) };
+    return c;
+}
+
+/** \internal
+ * Broadcast a scalar complex number.
+ * \param a Scalar input.
+ * \return Identical complex values in both lanes.
+ */
+PRO_SSE2_INLINE struct complex2
+complex2_broadcast(struct complex64 a)
+{
+    struct complex2 c = { _mm_set1_pd(a.r), _mm_set1_pd(a.i) };
+    return c;
+}
+
+/** \internal
+ * Calculate squared complex magnitude.
+ * \param a Complex input lanes.
+ * \return Independent squared magnitudes.
+ */
+PRO_SSE2_INLINE __m128d
+complex2_norm(struct complex2 a)
+{
+    return _mm_add_pd(_mm_mul_pd(a.r, a.r), _mm_mul_pd(a.i, a.i));
+}
+
+/** \internal
+ * Conjugate both complex lanes.
+ * \param a Complex input lanes.
+ * \return Complex conjugates.
+ */
+PRO_SSE2_INLINE struct complex2
+complex2_conjugate(struct complex2 a)
+{
+    a.i = _mm_xor_pd(a.i, _mm_set1_pd(-0.0));
+    return a;
+}
+
+/** \internal
+ * Calculate covariance matrices for two independent inverse filter candidates.
+ * Each lane uses the scalar chronological arithmetic and accumulation order.
+ * Candidate selection and tie-breaks remain scalar.
+ * \param enc Initialized encoder and patch mapping.
+ * \param state Previous tonal prediction state.
+ * \param z Complex analysis slots.
+ * \param a,b Complex source prediction coefficients.
+ * \param bw,extra Candidate chirp and extra-patch factors.
+ * \param patch Result covariance matrices.
+ * \return Nothing.
+ */
+static PRO_SSE2 void
+patch_stats_sse2(const struct mp3pro_encoder *enc, const struct tonal_state *state,
+                const struct complex64 z[32][64], const struct complex64 *a,
+                const struct complex64 *b, const double bw[4], const double extra[4],
+                struct prediction_stats patch[4][64])
+{
+    int const kx = enc->bands.hi[0], k2 = enc->bands.hi[enc->bands.nh];
+    __m128d const zero = _mm_setzero_pd();
+    for (int k = kx; k < k2; ++k) {
+        int const src = enc->source[k];
+
+        if (src < 0)
+            continue;
+        for (int pair = 0; pair < 4; pair += 2) {
+            struct complex2 gen[20];
+            struct complex64 aa[2], bb[2];
+            for (int lane = 0; lane < 2; ++lane) {
+                int mode = pair + lane;
+                double const chirp = fmin(.99609375, bw[mode] + (enc->patch[k] && bw[mode] ? extra[mode] : 0));
+                aa[lane] = scale(a[src], chirp);
+                bb[lane] = scale(b[src], chirp * chirp);
+            }
+            {
+                struct complex2 const av = {
+                    _mm_setr_pd(aa[0].r, aa[1].r),
+                    _mm_setr_pd(aa[0].i, aa[1].i)
+                };
+                struct complex2 const bv = {
+                    _mm_setr_pd(bb[0].r, bb[1].r),
+                    _mm_setr_pd(bb[0].i, bb[1].i)
+                };
+                struct complex2 const prev_a = complex2_broadcast(state->a[k]);
+                struct complex2 const prev_b = complex2_broadcast(state->b[k]);
+                for (int t = 0; t < 20; ++t) {
+                    int const pos = t + 6;
+                    __m128d const w = _mm_set1_pd(enc->fade[t]);
+                    __m128d const old = _mm_set1_pd(1 - enc->fade[t]);
+                    struct complex2 const ca = complex2_add(complex2_scale(prev_a, old), complex2_scale(av, w));
+                    struct complex2 const cb = complex2_add(complex2_scale(prev_b, old), complex2_scale(bv, w));
+                    gen[t] = complex2_add(complex2_broadcast(z[pos][src]),
+                             complex2_add(complex2_mul(ca, complex2_broadcast(z[pos - 1][src])),
+                                          complex2_mul(cb, complex2_broadcast(z[pos - 2][src]))));
+                }
+            }
+            {
+                struct complex2 p01 = { zero, zero }, p02 = { zero, zero }, p12 = { zero, zero };
+                __m128d p00 = zero, p11 = zero, p22 = zero;
+                double values[9][2];
+
+                for (int t = 2; t < 20; ++t) {
+                    struct complex2 const x0 = gen[t], x1 = gen[t - 1], x2 = gen[t - 2];
+                    struct complex2 const cx1 = complex2_conjugate(x1), cx2 = complex2_conjugate(x2);
+
+                    p00 = _mm_add_pd(p00, complex2_norm(x0));
+                    p11 = _mm_add_pd(p11, complex2_norm(x1));
+                    p22 = _mm_add_pd(p22, complex2_norm(x2));
+                    p01 = complex2_add(p01, complex2_mul(x0, cx1));
+                    p02 = complex2_add(p02, complex2_mul(x0, cx2));
+                    p12 = complex2_add(p12, complex2_mul(x1, cx2));
+                }
+                _mm_storeu_pd(values[0], p00);
+                _mm_storeu_pd(values[1], p11);
+                _mm_storeu_pd(values[2], p22);
+                _mm_storeu_pd(values[3], p01.r);
+                _mm_storeu_pd(values[4], p01.i);
+                _mm_storeu_pd(values[5], p02.r);
+                _mm_storeu_pd(values[6], p02.i);
+                _mm_storeu_pd(values[7], p12.r);
+                _mm_storeu_pd(values[8], p12.i);
+                for (int mode = 0; mode < 2; ++mode) {
+                    struct prediction_stats *p = &patch[pair + mode][k];
+                    p->p00 = values[0][mode];
+                    p->p11 = values[1][mode];
+                    p->p22 = values[2][mode];
+                    p->p01.r = values[3][mode];
+                    p->p01.i = values[4][mode];
+                    p->p02.r = values[5][mode];
+                    p->p02.i = values[6][mode];
+                    p->p12.r = values[7][mode];
+                    p->p12.i = values[8][mode];
+                }
+            }
+        }
+    }
+}
+#undef PRO_SSE2_INLINE
+#endif
 
 #if PRO_X86
 #if defined(__GNUC__) || defined(__clang__)
@@ -1436,78 +1674,429 @@ static void wave_quantize(const struct mp3pro_encoder *enc, struct wave_band_cac
     }
 }
 
-/** Rank cached signed samples against the envelope reconstruction. */
-static void make_wave(const struct mp3pro_encoder *enc,
-                      const double power[18][64], const double pred[18][64],
-                      const struct model_input *m, struct complex64 slots[32][64], int previous,
-                      int extended, struct wave_plan *result, int excluded, struct wave_cache *cache) {
-    const struct mp3pro_bands *h = &enc->bands;
-    double total = m->high_total, best = 0;
-    const double *energy = m->band;
+/** \internal
+ * Evaluate one wave candidate with chronological scalar reductions.
+ * \param sample Quantized signed samples.
+ * \param lev Decoded sample scale.
+ * \param proj Reference projected samples.
+ * \param root Square roots of reference energies.
+ * \param old_error Baseline squared error.
+ * \param w2 Squared fade amplitude.
+ * \param base Envelope contribution after fading.
+ * \param l,u Half-open slot range.
+ * \param improvement,projection Running error accumulators.
+ * \return Nothing.
+ */
+static void wave_score_scalar(const signed char *sample, double lev,
+                              const double *proj, const double *root, const double *old_error,
+                              const double *w2, const double *base, int l, int u,
+                              double *improvement, double *projection)
+{
+    double imp = *improvement, pr = *projection;
 
-    if(!enc->wave_enabled || total < 65536)
+    for (int t = l; t < u; ++t) {
+        double z = sample[t] * lev;
+        double delta = z - proj[t];
+        double est = .8 * (base[t] + w2[t] * z * z);
+        double new_delta = root[t] - sqrt(est);
+
+        pr += w2[t] * delta * delta;
+        imp += old_error[t] - new_delta * new_delta;
+    }
+    *improvement = imp;
+    *projection = pr;
+}
+
+#if PRO_X86
+/** \internal
+ * Two independent wave slots with chronological scalar reductions.
+ * \copydetails wave_score_scalar
+ */
+static PRO_SSE2 void wave_score_sse2(const signed char *sample, double lev,
+                                     const double *proj, const double *root, const double *old_error,
+                                     const double *w2, const double *base, int l, int u,
+                                     double *improvement, double *projection)
+{
+    int t = l;
+    double sum = *improvement, pr = *projection;
+    __m128d vlev = _mm_set1_pd(lev), recover = _mm_set1_pd(.8);
+
+    for (; t + 2 <= u; t += 2) {
+        __m128d z = _mm_mul_pd(_mm_setr_pd(sample[t], sample[t + 1]), vlev);
+        __m128d w = _mm_loadu_pd(w2 + t);
+        __m128d d = _mm_sub_pd(z, _mm_loadu_pd(proj + t));
+        __m128d p = _mm_mul_pd(_mm_mul_pd(w, d), d);
+        __m128d est = _mm_mul_pd(recover, _mm_add_pd(_mm_loadu_pd(base + t), _mm_mul_pd(_mm_mul_pd(w, z), z)));
+        __m128d e = _mm_sub_pd(_mm_loadu_pd(root + t), _mm_sqrt_pd(est));
+        __m128d imp = _mm_sub_pd(_mm_loadu_pd(old_error + t), _mm_mul_pd(e, e));
+        double pp[2], ii[2];
+
+        _mm_storeu_pd(pp, p);
+        _mm_storeu_pd(ii, imp);
+        pr += pp[0];
+        pr += pp[1];
+        sum += ii[0];
+        sum += ii[1];
+    }
+    wave_score_scalar(sample, lev, proj, root, old_error, w2, base, t, u, &sum, &pr);
+    *improvement = sum;
+    *projection = pr;
+}
+
+#if defined(__GNUC__) || defined(__clang__)
+#define WAVE_AVX_INLINE static inline __attribute__((target("avx"),always_inline))
+#elif defined(_MSC_VER)
+#define WAVE_AVX_INLINE static __forceinline
+#else
+#define WAVE_AVX_INLINE static inline
+#endif
+
+/** \internal
+ * Evaluate four already-converted signed samples without FMA.
+ * \param signed_samples Signed samples widened to four 32-bit lanes.
+ * \param vlev Broadcast decoded sample scale.
+ * \param proj Reference projected samples.
+ * \param root Square roots of reference energies.
+ * \param old_error Baseline squared error.
+ * \param w2 Squared fade amplitude.
+ * \param base Envelope contribution after fading.
+ * \param t Index of the first of four slots.
+ * \param improvement,projection Running error accumulators.
+ * \return Nothing.
+ */
+WAVE_AVX_INLINE void wave_score_four(__m128i signed_samples, __m256d vlev,
+                                    const double *proj, const double *root, const double *old_error,
+                                    const double *w2, const double *base, int t,
+                                    double *improvement, double *projection)
+{
+    __m256d z = _mm256_mul_pd(_mm256_cvtepi32_pd(signed_samples), vlev);
+    __m256d w = _mm256_loadu_pd(w2 + t);
+    __m256d d = _mm256_sub_pd(z, _mm256_loadu_pd(proj + t));
+    __m256d p = _mm256_mul_pd(_mm256_mul_pd(w, d), d);
+    __m256d est = _mm256_mul_pd(_mm256_set1_pd(.8),
+                    _mm256_add_pd(_mm256_loadu_pd(base + t), _mm256_mul_pd(_mm256_mul_pd(w, z), z)));
+    __m256d e = _mm256_sub_pd(_mm256_loadu_pd(root + t), _mm256_sqrt_pd(est));
+    __m256d imp = _mm256_sub_pd(_mm256_loadu_pd(old_error + t), _mm256_mul_pd(e, e));
+    double pp[4], ii[4];
+
+    _mm256_storeu_pd(pp, p);
+    _mm256_storeu_pd(ii, imp);
+    for (int j = 0; j < 4; ++j) {
+        *projection += pp[j];
+        *improvement += ii[j];
+    }
+}
+#undef WAVE_AVX_INLINE
+
+/** \internal
+ * Four independent wave slots, using only AVX and SSE2.
+ * \copydetails wave_score_scalar
+ */
+static PRO_AVX void wave_score_avx(const signed char *sample, double lev,
+                                   const double *proj, const double *root, const double *old_error,
+                                   const double *w2, const double *base, int l, int u,
+                                   double *improvement, double *projection)
+{
+    int t = l;
+    double sum = *improvement, pr = *projection;
+    __m256d vlev = _mm256_set1_pd(lev);
+
+    for (; t + 4 <= u; t += 4) {
+        int32_t packed;
+        __m128i bytes, words, ints, zero = _mm_setzero_si128();
+
+        memcpy(&packed, sample + t, sizeof(packed));
+        bytes = _mm_cvtsi32_si128(packed);
+        words = _mm_unpacklo_epi8(bytes, _mm_cmpgt_epi8(zero, bytes));
+        ints = _mm_unpacklo_epi16(words, _mm_cmpgt_epi16(zero, words));
+        wave_score_four(ints, vlev, proj, root, old_error, w2, base, t, &sum, &pr);
+    }
+    wave_score_scalar(sample, lev, proj, root, old_error, w2, base, t, u, &sum, &pr);
+    *improvement = sum;
+    *projection = pr;
+}
+
+/** \internal
+ * AVX2 tier: native signed-byte widening, otherwise the same arithmetic.
+ * \copydetails wave_score_scalar
+ */
+static PRO_AVX2 void wave_score_avx2(const signed char *sample, double lev,
+                                     const double *proj, const double *root, const double *old_error,
+                                     const double *w2, const double *base, int l, int u,
+                                     double *improvement, double *projection)
+{
+    int t = l;
+    double sum = *improvement, pr = *projection;
+    __m256d vlev = _mm256_set1_pd(lev);
+
+    for (; t + 4 <= u; t += 4) {
+        int32_t packed;
+
+        memcpy(&packed, sample + t, sizeof(packed));
+        wave_score_four(_mm_cvtepi8_epi32(_mm_cvtsi32_si128(packed)),
+                        vlev, proj, root, old_error, w2, base, t, &sum, &pr);
+    }
+    wave_score_scalar(sample, lev, proj, root, old_error, w2, base, t, u, &sum, &pr);
+    *improvement = sum;
+    *projection = pr;
+}
+#endif
+
+/* Each objective uses the original mode/bits/scale/flag traversal and
+ * exact ordered sums. A winner from a different band must be strictly
+ * better: an equal candidate cannot enter the old per-band tie state. */
+struct wave_rank {
+    const struct wave_quant *quant;
+    double improvement, projection;
+    int flag;
+};
+
+struct wave_choice {
+    struct wave_quant quant;
+    double improvement, projection;
+    int band, flag;
+};
+
+enum { WAVE_NORMAL = 1, WAVE_EXTENDED = 2, WAVE_SECOND = 4 };
+
+/** \internal
+ * Prepare the original decoder fade for one wave mode and flag.
+ * \param amplitude Output fade per slot.
+ * \param previous Previous-frame wave state.
+ * \param mode Candidate temporal wave mode.
+ * \param flag Fade-out flag.
+ * \return Nothing.
+ */
+static void wave_amplitude(double amplitude[18], int previous, int mode, int flag)
+{
+    int l = mode & 2 ? 0 : 9, u = mode & 1 ? 18 : 9;
+    double w = previous ? 1 : 0;
+
+    for (int t = l; t < u; ++t) {
+        w = fmax(0.0, fmin(1.0, w + (flag && t >= u - 9 ? -.1 : .1)));
+        amplitude[t] = w;
+    }
+}
+
+/** \internal
+ * Update one local objective using its original flag tie-break.
+ * \param rank Current band winner for one objective.
+ * \param best_flag Current mode's best flag, or -1 before selection.
+ * \param q Quantized candidate.
+ * \param flag Candidate fade-out flag.
+ * \param improvement,projection Candidate score and projection error.
+ * \return Nothing.
+ */
+static void update_wave_rank(struct wave_rank *rank, int *best_flag,
+                             const struct wave_quant *q, int flag,
+                             double improvement, double projection)
+{
+    if (improvement > rank->improvement ||
+        (improvement == rank->improvement && *best_flag == 1 && flag == 0)) {
+        rank->quant = q;
+        rank->improvement = improvement;
+        rank->projection = projection;
+        rank->flag = flag;
+        *best_flag = flag;
+    }
+}
+
+/** \internal
+ * Score a band once, even when both wave searches need it. Only the
+ * objective-dependent byte penalty and flag eligibility differ.
+ * \param enc Encoder state and resolved wave-score kernel.
+ * \param power,pred Reference and modeled band energies.
+ * \param m Frame model statistics.
+ * \param slots Complex reference analysis slots.
+ * \param k Band index.
+ * \param previous Previous-frame wave state.
+ * \param objectives Bitmask of eligible objectives.
+ * \param cache Per-frame band quantization cache.
+ * \param choice Winning quantization for each eligible objective.
+ * \return Nothing.
+ */
+static void rank_wave_band(const struct mp3pro_encoder *enc,
+                           const double power[18][64], const double pred[18][64],
+                           const struct model_input *m, struct complex64 slots[32][64],
+                           int k, int previous, int objectives, struct wave_cache *cache,
+                           struct wave_choice choice[3])
+{
+    struct wave_band_cache *v = wave_band(enc, cache, power, slots, k, m->band[k]);
+    struct wave_rank rank[3] = {{0}};
+    int best_flag[3] = {-1, -1, -1};
+    double predicted = 0, old_error[18], source[18], amplitude[2][18];
+    double w2[2][18], base[2][18];
+    double total = m->high_total;
+    double penalty = 0, second_penalty = 0;
+    int mode = 0, l = 0, u = 0, last_flag = 0;
+
+    if (!v->valid)
         return;
-    for(int k = h->hi[0]; k < h->hi[h->nh]; ++k) {
-        struct wave_band_cache *v;
-        double predicted = 0, old_error[18], amplitude[2][18];
-        int mode = 0, l = 0, u = 0, last_flag = 0, best_flag = -1;
-        if(k == excluded || energy[k] < (extended ? (excluded >= 0 ? .10 : .18) : .45) * total)
-            continue;
-        v = wave_band(enc, cache, power, slots, k, energy[k]);
-        if(!v->valid)
-            continue;
-        for(int t = 0; t < 18; ++t)
-            predicted += .8 * pred[t][k];
-        if(predicted > .75 * energy[k])
-            continue;
-        wave_quantize(enc, v);
-        if(!v->count)
-            continue;
-        for(int t = 0; t < 18; ++t) {
-            double old_delta = v->root[t] - sqrt(.8 * pred[t][k]);
-            old_error[t] = old_delta * old_delta;
+    for (int t = 0; t < 18; ++t) {
+        source[t] = pred[t][k];
+        predicted += .8 * source[t];
+    }
+    if (predicted > .75 * m->band[k])
+        return;
+    wave_quantize(enc, v);
+    if (!v->count)
+        return;
+    for (int t = 0; t < 18; ++t) {
+        double old_delta = v->root[t] - sqrt(.8 * source[t]);
+
+        old_error[t] = old_delta * old_delta;
+    }
+    for (int candidate = 0; candidate < v->count; ++candidate) {
+        const struct wave_quant *q = &v->quant[candidate];
+        double lev = enc->wave_level[q->bits - 3][q->scale];
+
+        if (mode != q->mode) {
+            mode = q->mode;
+            l = mode & 2 ? 0 : 9;
+            u = mode & 1 ? 18 : 9;
+            best_flag[0] = best_flag[1] = best_flag[2] = -1;
+            last_flag = (objectives & (WAVE_EXTENDED | WAVE_SECOND)) && (previous || mode == 3);
+            penalty = .015 * total * (u - l) / 9;
+            second_penalty = .006 * total * (u - l) / 9;
+            for (int flag = 0; flag <= last_flag; ++flag) {
+                wave_amplitude(amplitude[flag], previous, mode, flag);
+                for (int t = l; t < u; ++t) {
+                    double w = amplitude[flag][t];
+
+                    w2[flag][t] = w * w;
+                    base[flag][t] = (1 - w) * (1 - w) * source[t];
+                }
+            }
         }
-        for(int candidate = 0; candidate < v->count; ++candidate) {
-            const struct wave_quant *q = &v->quant[candidate];
-            double lev = enc->wave_level[q->bits - 3][q->scale];
-            if(mode != q->mode) {
-                mode = q->mode;
-                l = mode & 2 ? 0 : 9; u = mode & 1 ? 18 : 9;
-                best_flag = -1;
-                last_flag = extended && (previous || mode == 3);
-                for(int flag = 0; flag <= last_flag; ++flag) {
-                    double w = previous ? 1 : 0;
-                    for(int t = l; t < u; ++t) {
-                        w = fmax(0.0, fmin(1.0, w + (flag && t >= u - 9 ? -.1 : .1)));
-                        amplitude[flag][t] = w;
-                    }
-                }
-            }
-            for(int flag = 0; flag <= last_flag; ++flag) {
-                double improvement = 0, projection_error = 0;
-                for(int t = l; t < u; ++t) {
-                    double z = q->sample[t] * lev, w = amplitude[flag][t];
-                    double est, new_delta;
-                    projection_error += w * w * (z - v->proj[t]) * (z - v->proj[t]);
-                    est = .8 * ((1 - w) * (1 - w) * pred[t][k] + w * w * z * z);
-                    new_delta = v->root[t] - sqrt(est);
-                    improvement += old_error[t] - new_delta * new_delta;
-                }
-                improvement -= .05 * q->error + .10 * projection_error + (excluded >= 0 ? .006 : .015) * total * (u - l) / 9;
-                if(improvement > best || (improvement == best && best_flag == 1 && flag == 0)) {
-                    memset(result, 0, sizeof(*result));
-                    best = improvement; best_flag = flag;
-                    result->band = k; result->mode = mode; result->flag = flag;
-                    result->bits = q->bits; result->scale = q->scale;
-                    result->projection_error = projection_error;
-                    for(int t = l; t < u; ++t) {
-                        result->sample[t] = q->sample[t];
-                        result->amplitude[t] = amplitude[flag][t];
-                    }
-                }
-            }
+        for (int flag = 0; flag <= last_flag; ++flag) {
+            double improvement = 0, projection = 0, cost;
+
+            enc->simd.wave_score(q->sample, lev, v->proj, v->root, old_error,
+                                 w2[flag], base[flag], l, u, &improvement, &projection);
+            cost = .05 * q->error + .10 * projection;
+            if ((objectives & WAVE_NORMAL) && flag == 0)
+                update_wave_rank(&rank[0], &best_flag[0], q, flag,
+                                 improvement - (cost + penalty), projection);
+            if (objectives & WAVE_EXTENDED)
+                update_wave_rank(&rank[1], &best_flag[1], q, flag,
+                                 improvement - (cost + penalty), projection);
+            if (objectives & WAVE_SECOND)
+                update_wave_rank(&rank[2], &best_flag[2], q, flag,
+                                 improvement - (cost + second_penalty), projection);
         }
     }
+    for (int i = 0; i < 3; ++i) {
+        const struct wave_quant *q = rank[i].quant;
+
+        if (!q)
+            continue;
+        choice[i].quant = *q;
+        choice[i].improvement = rank[i].improvement;
+        choice[i].projection = rank[i].projection;
+        choice[i].band = k;
+        choice[i].flag = rank[i].flag;
+    }
+}
+
+/** \internal
+ * Materialize only the winning wave descriptor.
+ * \param choice Chosen band, quantization and score.
+ * \param previous Previous-frame wave state.
+ * \param result Initially zero output descriptor.
+ * \return Nothing.
+ */
+static void materialize_wave(const struct wave_choice *choice, int previous,
+                             struct wave_plan *result)
+{
+    const struct wave_quant *q = &choice->quant;
+
+    if (!q->mode)
+        return;
+    result->band = choice->band;
+    result->mode = q->mode;
+    result->flag = choice->flag;
+    result->bits = q->bits;
+    result->scale = q->scale;
+    result->projection_error = choice->projection;
+    wave_amplitude(result->amplitude, previous, q->mode, choice->flag);
+    for (int t = q->mode & 2 ? 0 : 9; t < (q->mode & 1 ? 18 : 9); ++t)
+        result->sample[t] = q->sample[t];
+}
+
+/** \internal
+ * Compare local band winners in the original ascending-band order.
+ * \param a Candidate band winner.
+ * \param b Current global winner.
+ * \return Nonzero if a wins, otherwise zero.
+ */
+static int wave_better(const struct wave_choice *a, const struct wave_choice *b)
+{
+    return a->improvement > b->improvement ||
+        (a->improvement == b->improvement && a->improvement > 0 &&
+         a->band < b->band);
+}
+
+/** \internal
+ * Evaluate both one-wave variants together. Keep the two best secondary
+ * band results so the selected extended band can be excluded without
+ * scoring that same candidate a second time. Bands eligible only for a
+ * secondary wave are visited once, and only if a primary wave was found.
+ * \param enc Encoder state and resolved wave-score kernel.
+ * \param power,pred Reference and modeled band energies.
+ * \param m Frame model statistics.
+ * \param slots Complex reference analysis slots.
+ * \param previous Previous-frame wave state.
+ * \param normal,extended,secondary Initially zero output descriptors.
+ * \param cache Per-frame band quantization cache.
+ * \return Nothing.
+ */
+static void make_waves(const struct mp3pro_encoder *enc,
+                       const double power[18][64], const double pred[18][64],
+                       const struct model_input *m, struct complex64 slots[32][64],
+                       int previous, struct wave_plan *normal, struct wave_plan *extended,
+                       struct wave_plan *secondary, struct wave_cache *cache)
+{
+    const struct mp3pro_bands *h = &enc->bands;
+    struct wave_choice first = {0}, ext = {0}, second[2] = {0};
+    struct wave_choice best;
+    double total = m->high_total;
+
+    if (!enc->wave_enabled || total < 65536)
+        return;
+    for (int k = h->hi[0]; k < h->hi[h->nh]; ++k) {
+        struct wave_choice choice[3] = {0};
+        int objectives = WAVE_EXTENDED | WAVE_SECOND;
+
+        if (m->band[k] < .18 * total)
+            continue;
+        if (m->band[k] >= .45 * total)
+            objectives |= WAVE_NORMAL;
+        rank_wave_band(enc, power, pred, m, slots, k, previous, objectives, cache, choice);
+        if (wave_better(&choice[0], &first))
+            first = choice[0];
+        if (wave_better(&choice[1], &ext))
+            ext = choice[1];
+        if (wave_better(&choice[2], &second[0])) {
+            second[1] = second[0];
+            second[0] = choice[2];
+        } else if (wave_better(&choice[2], &second[1]))
+            second[1] = choice[2];
+    }
+    materialize_wave(&first, previous, normal);
+    materialize_wave(&ext, previous, extended);
+    if (!ext.quant.mode)
+        return;
+    best = second[0].band == ext.band ? second[1] : second[0];
+    for (int k = h->hi[0]; k < h->hi[h->nh]; ++k) {
+        struct wave_choice choice[3] = {0};
+
+        if (k == ext.band || m->band[k] >= .18 * total || m->band[k] < .10 * total)
+            continue;
+        rank_wave_band(enc, power, pred, m, slots, k, previous, WAVE_SECOND, cache, choice);
+        if (wave_better(&choice[2], &best))
+            best = choice[2];
+    }
+    materialize_wave(&best, previous, secondary);
 }
 
 /** Append at most 16 bits, preserving MSB-first order and zero padding. */
@@ -1914,6 +2503,29 @@ static int candidate_size(const struct mp3pro_encoder *enc, const struct envelop
     return n;
 }
 
+/** Select the native-core/SBR crossover from the full-rate sample rate,
+ * channel profile and nominal carrier budget. CBR, ABR and VBR resolve
+ * their profile before reaching this function. The legal QMF geometry
+ * determines the actual frequency; never choose the core lowpass alone. */
+static int mp3pro_crossover_start(int rate, int channels, int kbps, int lc)
+{
+    if (rate == 32000) {
+        if (!lc && channels == 2)
+            return kbps >= 80 ? 8 : kbps >= 64 ? 6 : 5;
+        return 5;
+    }
+    if (lc) {
+        if (rate == 44100)
+            return kbps >= 56 ? 11 : kbps >= 48 ? 8 : kbps >= 40 ? 7 : 4;
+        return kbps >= 56 ? 10 : kbps >= 48 ? 8 : 5;
+    }
+    if (channels == 1)
+        return rate == 44100 && kbps <= 32 ? 4 : 5;
+    if (rate == 44100)
+        return kbps >= 80 ? 10 : kbps >= 64 ? 7 : 4;
+    return kbps >= 80 ? 10 : kbps >= 64 ? 7 : 5;
+}
+
 static struct mp3pro_encoder *mp3pro_encoder_open_mode(int rate, int channels, int kbps, int lc) {
     struct mp3pro_encoder *enc;
     const double pi = 3.1415926535897932384626433832795;
@@ -1936,27 +2548,13 @@ static struct mp3pro_encoder *mp3pro_encoder_open_mode(int rate, int channels, i
     build_codes(enc, 2, cb_NoiseLevel11T, sizeof(cb_NoiseLevel11T) / sizeof(cb_NoiseLevel11T[0]), 0, 0, 0);
     enc->adaptive = 1;
     enc->bands.rate = rate;
-    enc->bands.start = 5;
-    if (lc && rate >= 44100) {
-        if (kbps >= 56)
-            enc->bands.start = 10;
-        else if (kbps >= 48)
-            enc->bands.start = 8;
-        else if (rate == 44100 && kbps >= 40)
-            enc->bands.start = 7;
-    }
-    if (channels == 2 && kbps >= 64)
-        enc->bands.start = kbps >= 80 ? 8 : 6;
-    /* Wider native core and valid upper-band geometry at 64 kbps.
-     * Keep all lower-rate and 32 kHz profiles at their existing crossover. */
-    if (!lc && channels == 2 && kbps == 64 && rate >= 44100)
-        ++enc->bands.start;
+    enc->bands.start = mp3pro_crossover_start(rate, channels, kbps, lc);
     enc->wave_enabled = 1;
     enc->bands.stop = 13;
     enc->bands.freq_scale = 2;
     enc->bands.alter = 1;
     enc->bands.noise_bands = 1;
-    /* Keep the established crossover; choose the widest valid stop band
+    /* Choose the widest valid stop band for the selected crossover
      * within the legacy decoder's master-table width limit. */
     {
         int limit = rate == 44100 ? 36 : rate == 48000 ? 33 : 48;
@@ -2235,11 +2833,12 @@ int mp3pro_encoder_frame_lookahead(struct mp3pro_encoder *enc, const double *pcm
                     /* Search into small local wave descriptors; copy a full
                      * envelope only when the variant is actually eligible. */
                     {
-                        struct wave_plan wave = {0}, wave2 = {0};
+                        struct wave_plan wave = {0}, extended = {0}, wave2 = {0};
                         int wi = i + REFINED_PLAN_COUNT, ei = i + SINGLE_PLAN_COUNT;
 
-                        if(future)
-                            make_wave(enc, power[ch], scratch->prediction, &model[ch], channel_slots[ch], enc->tonal[ch].wave, 0, &wave, -1, &scratch->wave_cache);
+                        if (future)
+                            make_waves(enc, power[ch], scratch->prediction, &model[ch], channel_slots[ch],
+                                       enc->tonal[ch].wave, &wave, &extended, &wave2, &scratch->wave_cache);
                         if(wave.mode) {
                             plans[ch][wi] = plans[ch][i];
                             plans[ch][wi].wave = wave;
@@ -2247,15 +2846,9 @@ int mp3pro_encoder_frame_lookahead(struct mp3pro_encoder *enc, const double *pcm
                         } else
                             duplicate[ch][wi] = 1;
 
-                        memset(&wave, 0, sizeof(wave));
-                        if(future) {
-                            make_wave(enc, power[ch], scratch->prediction, &model[ch], channel_slots[ch], enc->tonal[ch].wave, 1, &wave, -1, &scratch->wave_cache);
-                            if(wave.mode)
-                                make_wave(enc, power[ch], scratch->prediction, &model[ch], channel_slots[ch], enc->tonal[ch].wave, 1, &wave2, wave.band, &scratch->wave_cache);
-                        }
-                        if(wave.mode) {
+                        if (extended.mode) {
                             plans[ch][ei] = plans[ch][i];
-                            plans[ch][ei].wave = wave;
+                            plans[ch][ei].wave = extended;
                             plans[ch][ei].wave2 = wave2;
                             plans[ch][ei].error = model_error(enc, &plans[ch][ei], &model[ch], patched[ch], scratch->prediction) + (wave2.mode ? .030 : .025) * plans[ch][i].error;
                         } else

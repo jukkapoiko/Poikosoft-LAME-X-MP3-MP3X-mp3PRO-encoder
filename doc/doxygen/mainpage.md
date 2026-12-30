@@ -8,7 +8,8 @@ frontend, developed and maintained by [The LAME Project](https://lame.sf.net).
 ## Where to start
 
 - The @ref api describes everything a program may call. It is declared in
-  `include/lame.h`, the only header LAME installs. A program calls
+  `include/lame.h`, which includes build-time feature defaults from
+  `include/lame_config.h`. A program calls
   lame_init(), sets the parameters and calls lame_init_params(). It then
   passes PCM to lame_encode_buffer() or one of its variants, and ends with
   lame_encode_flush() and lame_close(). [A diagram](arch-api.html) shows

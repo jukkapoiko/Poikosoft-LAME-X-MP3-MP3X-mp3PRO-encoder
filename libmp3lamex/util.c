@@ -161,6 +161,8 @@ freegfc(lame_internal_flags * const gfc)
 
     if (gfc == 0) return;
 
+    free(gfc->sv_enc.flush_output);
+
 #if LAME_ENABLE_MP3PRO
     mp3pro_stream_close(gfc);
 #endif

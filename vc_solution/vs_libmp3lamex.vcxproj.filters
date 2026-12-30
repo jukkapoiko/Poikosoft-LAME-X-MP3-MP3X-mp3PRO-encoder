@@ -199,6 +199,9 @@
     <ClInclude Include="..\libmp3lamex\resampler_vector.inc">
       <Filter>Include</Filter>
     </ClInclude>
+    <ClInclude Include="..\libmp3lamex\mp3x_vector.inc">
+      <Filter>Include</Filter>
+    </ClInclude>
     <ClInclude Include="..\libmp3lamex\resampler.h">
       <Filter>Include</Filter>
     </ClInclude>
@@ -221,6 +224,9 @@
       <Filter>Include</Filter>
     </ClInclude>
     <ClInclude Include="..\include\lame.h">
+      <Filter>Include</Filter>
+    </ClInclude>
+    <ClInclude Include="..\include\lame_config.h">
       <Filter>Include</Filter>
     </ClInclude>
   </ItemGroup>

@@ -106,6 +106,9 @@ typedef struct FrontendConfig
     UiConfig      ui_config;        /**< what is printed while encoding */
     RawPCMConfig  raw_pcm;          /**< the format of raw PCM input */
     DecoderConfig decoder;          /**< the settings of --decode */
+#if LAME_ENABLE_MP3X
+    int mp3x;                       /**< enable MP3X (0/1) */
+#endif
     int mp3pro;                     /**< mp3PRO encoding requested */
     int mp3pro_lc_stereo;           /**< LC-Stereo: 0 auto, 1 on, -1 off */
 } FrontendConfig;
@@ -115,13 +118,19 @@ typedef struct FrontendConfig
  * @brief The initializer of the default configuration: the settings without
  *        any option.
  */
+#if LAME_ENABLE_MP3X
+#define FRONTEND_MP3X_DEFAULT , 0
+#else
+#define FRONTEND_MP3X_DEFAULT
+#endif
 #define FRONTEND_CONFIG_DEFAULTS                                        \
 { /* reader    */ { sf_unknown, 0, 0, 0, 0 }                            \
 , /* writer    */ { 0, 0, 0, 0 }                                        \
 , /* ui_config */ { 0, 1, 0, 0 }                                        \
 , /* raw_pcm   */ { 16, -1, ByteOrderLittleEndian }                     \
 , /* decoder   */ { 0, 0, 0, 0, { 0 } }                                 \
-, /* mp3PRO    */ 0, 0                                                 \
+  FRONTEND_MP3X_DEFAULT                                               \
+, /* mp3PRO */ 0, 0                                                    \
 }
 
 /** @internal @brief The default configuration, ::FRONTEND_CONFIG_DEFAULTS. */

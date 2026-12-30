@@ -2,8 +2,9 @@
 @defgroup api API Reference
 @brief Everything a program linking against libmp3lamex may use.
 
-The public interface is declared in @c include/lame.h. It is the only header
-that LAME installs. Nothing else in the source tree is part of the interface,
+The public interface is declared in @c include/lame.h, which includes the
+build-time feature configuration @c include/lame_config.h.
+Nothing else in the source tree is part of the interface,
 and nothing else has a stability or ABI guarantee.
 
 The sections below are in the order a program uses them: create an encoder,

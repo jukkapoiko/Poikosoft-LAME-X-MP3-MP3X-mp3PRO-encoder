@@ -32,8 +32,8 @@
  *  \brief The public libmp3lamex interface.
  *
  *  Everything a program linking against libmp3lamex may use is declared here.
- *  Nothing else in the source tree is part of the interface, and no other
- *  header is installed.
+ *  The companion lame_config.h provides build-time feature defaults.
+ *  Nothing else in the source tree is part of the interface.
  *
  *  A program creates an encoder, sets the parameters and the tag fields,
  *  calls lame_init_params() once, then feeds audio and collects MP3 frames.
@@ -46,11 +46,7 @@
 #ifndef LAME_LAME_H
 #define LAME_LAME_H
 
-/* Compile the optional mp3PRO encoder into the library.
- * Define to 0 consistently when building a normal-MP3-only library. */
-#ifndef LAME_ENABLE_MP3PRO
-#define LAME_ENABLE_MP3PRO 1
-#endif
+#include "lame_config.h"
 
 /* for size_t typedef */
 #include <stddef.h>
@@ -248,7 +244,7 @@ lame_global_flags * CDECL lame_init(void);
 /* Enable mp3PRO for this instance before lame_init_params(). Default: 0.
  * Returns 0 on success, -1 for an invalid instance, invalid enable value,
  * an already initialized instance, or enabling in a build without mp3PRO.
- * v7 CBR profiles, 32/44.1/48 kHz full-rate input:
+ * CBR profiles, 32/44.1/48 kHz full-rate input:
  * Mono: 16/24/32/40/48 kbps half-rate SBR; 56/64/80/96/112/128/160/
  * 192/224/256/320 kbps native full-rate MPEG-1 MP3.
  * Stereo: 24/32/40/48/56/64/80/96 kbps half-rate SBR;
@@ -258,15 +254,29 @@ lame_global_flags * CDECL lame_init(void);
  * Mono V0-V4: 48/40/32/24/16; stereo V0-V7: 96/80/64/56/48/40/32/24;
  * LC-Stereo V0-V4: 56/48/40/32/24. Actual VBR rate is content-dependent.
  * Fractional mp3PRO VBR levels, unsupported targets and free format fail
- * initialization. Ordinary MP3 VBR remains V0-V9.999. Variable-rate profiles
- * are research features and need independent mp3PRO decoding/quality tests.
+ * initialization. Ordinary MP3 VBR remains V0-V9.999. Independent decoder
+ * compatibility and subjective listening tests remain important.
  * SBR profiles use MPEG-2 and VBRI/VBRX tags. ABR/VBR disable the reservoir;
  * CBR retains its existing reservoir setting.
  * Native MP3 profiles retain ordinary reservoir/tag settings. The metadata
  * frame alone may use a higher legal bitrate when required to fit the tag.
  * Output-rate and delay/padding getters refer to the MPEG core.
- * A legacy decoder may not honor VBRX. Full-rate SBR is not supported. */
+ * A legacy decoder may not honor VBRX. mp3PRO uses half-rate SBR. */
 int CDECL lame_enable_mp3pro(lame_global_flags *, int enable);
+
+/* MP3X: 0 disabled, 5 enabled (stable public API value).
+ * Other values are rejected. The public entry point and ABI are retained.
+ * Full-rate MPEG-1 with native 32, 44.1 or 48 kHz, no resampling.
+ * CBR: explicit legal 64-320 kbps bitrate. ABR: average 64-320 kbps.
+ * VBR: ordinary -V quality setting. ABR/VBR frame bitrate bounds
+ * default to 64 and 320 kbps, and accept only legal MPEG-1 indices.
+ * Use 0 for an unset bound; negative bounds are rejected during init.
+ * An ABR target must be inside any explicit frame bounds.
+ * Uses ordinary MPEG reservoir and stereo lookahead unless unavailable
+ * or explicitly disabled. Packet overhead is included in the carrier bitrate.
+ * Before init only. Returns -1 for nonzero profiles in builds with
+ * LAME_ENABLE_MP3X=0; the API entry point remains available. */
+int CDECL lame_set_mp3x_profile(lame_global_flags *, int profile);
 /* LC-Stereo for two-channel input: CBR 24/32/40/48/56 kbps,
  * ABR 24-56 kbps in 4 kbps steps, explicit LC VBR V0-V4.
  * Default: automatic LC below 48 kbps (CBR/ABR); VBR stereo V5-V7
@@ -719,9 +729,9 @@ int CDECL lame_get_mf_samples_to_encode( const lame_global_flags*  gfp );
 
 /*
   number of bytes of MP3 data that the encoder has produced but not yet
-  returned.  lame_encode_flush_nogap() returns this many bytes.
-  lame_encode_flush() returns more, because it first encodes the PCM
-  samples that are still in the buffer.
+  returned, or an upper bound when ABR lookahead frames remain.
+  Drain all output with lame_encode_flush_nogap(); lame_encode_flush()
+  also encodes buffered PCM.
 */
 int CDECL lame_get_size_mp3buffer( const lame_global_flags*  gfp );
 
@@ -1050,8 +1060,10 @@ int CDECL lame_encode_buffer_interleaved_int(
  * REQUIRED:
  * lame_encode_flush encodes the PCM samples still in the internal buffers,
  * pads the last frame with zeros, and returns the last MP3 frames.
- * 'mp3buf' should be at least 7200 bytes long
- * to hold all possible emitted data at the standard bitrates. For free
+ * Repeat the call until it returns zero. Ordinary stereo indexed CBR/ABR
+ * and stereo MP3X CBR/ABR/VBR can drain staged output in chunks; each call
+ * returns at most size bytes (7200 when size is zero). For other modes keep
+ * the existing minimum 7200 byte buffer. For free
  * format it should hold 8 frames at the chosen bitrate plus 2048 bytes,
  * and 128 more when an ID3v1 tag is written; a frame is
  * 144000 * kbps / samplerate + 1 bytes for MPEG-1 and
@@ -1076,8 +1088,10 @@ int CDECL lame_encode_flush(
  * buffers.  It pads the last frame with ancillary data, so that it is a
  * complete MP3 frame.
  *
- * 'mp3buf' should be at least 7200 bytes long
- * to hold all possible emitted data at the standard bitrates. For free
+ * Repeat until zero before starting the next supported segment. Ordinary
+ * stereo indexed CBR/ABR can drain staged output in chunks; each call
+ * returns at most size bytes (7200 when size is zero).
+ * For other modes keep the existing minimum 7200 byte buffer. For free
  * format it should hold 8 frames at the chosen bitrate plus 2048 bytes,
  * counted as for lame_encode_flush().
  *
@@ -1088,8 +1102,8 @@ int CDECL lame_encode_flush(
  * This function does NOT write an ID3v1 tag into the stream.
  *
  * return code = number of bytes written to mp3buf. Can be 0.  -1 when
- * mp3buf is too small for them, or NULL.  -3 if lame_init_params() was not
- * called.  -6 the ReplayGain analysis failed.
+ * mp3buf is too small for them, or NULL.  -2 malloc() problem.  -3 if
+ * lame_init_params() was not called.  -6 the ReplayGain analysis failed.
  */
 int CDECL lame_encode_flush_nogap(
         lame_global_flags *  gfp,    /* encoder instance                      */

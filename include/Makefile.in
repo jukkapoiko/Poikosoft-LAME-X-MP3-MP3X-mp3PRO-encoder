@@ -346,7 +346,7 @@ top_build_prefix = @top_build_prefix@
 top_builddir = @top_builddir@
 top_srcdir = @top_srcdir@
 AUTOMAKE_OPTIONS = 1.15 foreign
-pkginclude_HEADERS = lame.h
+pkginclude_HEADERS = lame.h lame_config.h
 EXTRA_DIST = lame.def libmp3lamex.sym
 all: all-am
 

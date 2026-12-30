@@ -1019,11 +1019,19 @@ mdct_sub48(lame_internal_flags * gfc, const sample_t * w0, const sample_t * w1)
                 LAME_FLOAT  *const band1 = esv->sb_sample[ch][1 - gr][0] + order[band];
                 if (gi->granule.mixed_block_flag && band < 2)
                     type = NORM_TYPE;
-                if (esv->amp_filter[band] < 1e-12) {
+                if (
+#if LAME_ENABLE_MP3X
+                    !gfc->mp3x_enabled &&
+#endif
+                    esv->amp_filter[band] < 1e-12) {
                     memset(mdct_enc, 0, SUBBAND_SAMPLES * sizeof(LAME_FLOAT));
                 }
                 else {
-                    if (esv->amp_filter[band] < 1.0) {
+                    if (
+#if LAME_ENABLE_MP3X
+                        !gfc->mp3x_enabled &&
+#endif
+                        esv->amp_filter[band] < 1.0) {
                         for (k = 0; k < SUBBAND_SAMPLES; k++)
                             band1[k * SBLIMIT] *= esv->amp_filter[band];
                     }

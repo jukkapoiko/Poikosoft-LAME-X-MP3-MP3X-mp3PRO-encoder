@@ -216,10 +216,23 @@ init_files(lame_global_flags * gf, char const *inPath, char const *outPath, audi
 
 
 static void
-printInputFormat(lame_t gfp)
+printInputFormat(lame_t gfp, audio_reader const *reader)
 {
     int const v_main = 2 - lame_get_version(gfp);
     char const *v_ex = lame_get_out_samplerate(gfp) < 16000 ? ".5" : "";
+    switch (input_mpeg_extension(reader)) {
+    case MPEG_EXTENSION_MP3PRO:
+        console_printf("mp3PRO (native enhanced decoding)");
+        return;
+    case MPEG_EXTENSION_MP3X:
+        console_printf("MP3X (native enhanced decoding)");
+        return;
+    case MPEG_EXTENSION_MP3X_TAG_ONLY:
+        console_printf("MP3X (Info tag, enhancement not yet confirmed)");
+        return;
+    default:
+        break;
+    }
     switch (frontend_config.reader.input_format) {
     case sf_mp123:     /* FIXME: !!! */
         break;
@@ -259,6 +272,9 @@ static int
 lame_decoder_loop(lame_t gfp, audio_reader * reader, FILE * outf, char *inPath, char *outPath)
 {
     short int Buffer[2][FRAME_BUFFER_SAMPLES];
+    float BufferF[2][FRAME_BUFFER_SAMPLES];
+    int const floats = input_is_enhanced_mpeg(reader);
+    int const bits = floats ? 32 : 16;
     int     i, iread;
     double  wavsize;
     unsigned int data_size;
@@ -279,11 +295,12 @@ lame_decoder_loop(lame_t gfp, audio_reader * reader, FILE * outf, char *inPath, 
                        lame_get_in_samplerate(gfp) / 1.e3,
                        tmp_num_channels, tmp_num_channels != 1 ? "s" : "");
 
-        printInputFormat(gfp);
+        printInputFormat(gfp, reader);
 
-        console_printf(")\noutput: %s%s(16 bit, Microsoft WAVE)\n",
+        console_printf(")\noutput: %s%s(%s, Microsoft WAVE)\n",
                        strcmp(outPath, "-") ? outPath : "<stdout>",
-                       strlen(outPath) > 45 ? "\n\t" : "  ");
+                       strlen(outPath) > 45 ? "\n\t" : "  ",
+                       floats ? "32-bit float" : "16 bit");
 
         if (skip_start > 0)
             console_printf("skipping initial %i samples (encoder+decoder delay)\n", skip_start);
@@ -309,18 +326,19 @@ lame_decoder_loop(lame_t gfp, audio_reader * reader, FILE * outf, char *inPath, 
 
     if (0 == frontend_config.decoder.disable_wav_header)
         if (WriteWaveHeader(outf, WAV_DATA_SIZE_UNKNOWN, lame_get_in_samplerate(gfp),
-                            tmp_num_channels, 16) < 0)
+                            tmp_num_channels, bits) < 0)
             goto write_failure;
 
     wavsize = 0;
     do {
-        iread = get_audio16(reader, gfp, Buffer); /* read in 'iread' samples */
+        iread = floats ? get_audio_float(reader, gfp, BufferF) : get_audio16(reader, gfp, Buffer);
         if (iread >= 0) {
             wavsize += iread;
             if (dp != 0) {
                 decoder_progress(dp, &frontend_config.decoder.mp3input_data, iread);
             }
-            if (put_audio16(outf, Buffer, iread, tmp_num_channels) < 0)
+            if ((floats ? put_audio_float(outf, BufferF, iread, tmp_num_channels)
+                        : put_audio16(outf, Buffer, iread, tmp_num_channels)) < 0)
                 goto write_failure;
         }
         else {
@@ -330,13 +348,16 @@ lame_decoder_loop(lame_t gfp, audio_reader * reader, FILE * outf, char *inPath, 
         }
     } while (iread > 0);
 
-    i = (16 / 8) * tmp_num_channels;
+    i = (bits / 8) * tmp_num_channels;
     assert(i > 0);
     data_size = wav_data_size(wavsize, i);
+    /* The IEEE float header includes WAVEFORMATEX and a fact chunk. */
+    if (floats && data_size > 0xFFFFFFC8u)
+        data_size = 0xFFFFFFC8u;
     /* if outf is seekable, rewind and adjust length */
     if (!frontend_config.decoder.disable_wav_header && strcmp("-", outPath)
         && !fseek(outf, 0l, SEEK_SET))
-        if (WriteWaveHeader(outf, data_size, lame_get_in_samplerate(gfp), tmp_num_channels, 16)
+        if (WriteWaveHeader(outf, data_size, lame_get_in_samplerate(gfp), tmp_num_channels, bits)
             < 0)
             goto write_failure;
 
@@ -865,28 +886,24 @@ lame_encoder_loop(lame_global_flags * gf, audio_reader * reader, FILE * outf, in
         flush_if_asked(outf);
     } while (iread > 0);
 
-    if (nogap)
-        imp3 = lame_encode_flush_nogap(gf, mp3buffer, sizeof(mp3buffer)); /* may return one more mp3 frame */
-    else
-        imp3 = lame_encode_flush(gf, mp3buffer, sizeof(mp3buffer)); /* may return one more mp3 frame */
-
-    if (imp3 < 0) {
-        error_printf("Error: %s (error %d)\n", frontend_encode_error_text(imp3), imp3);
-        return ENCODE_OUTPUT_FAILED;
-    }
-
-    /*  Before the closing display, not after the write below it: the flush is
-     *  part of the audio and the last figure drawn should include it.
-     */
-    brhist_add_encoded_bytes(imp3);
-
+    do {
+        if (nogap)
+            imp3 = lame_encode_flush_nogap(gf, mp3buffer, sizeof(mp3buffer));
+        else
+            imp3 = lame_encode_flush(gf, mp3buffer, sizeof(mp3buffer));
+        if (imp3 < 0) {
+            error_printf("Error: %s (error %d)\n", frontend_encode_error_text(imp3), imp3);
+            return ENCODE_OUTPUT_FAILED;
+        }
+        brhist_add_encoded_bytes(imp3);
+        owrite = (int) fwrite(mp3buffer, 1, imp3, outf);
+        if (owrite != imp3) {
+            error_printf("Error writing mp3 output \n");
+            return ENCODE_OUTPUT_FAILED;
+        }
+    } while (imp3 > 0 && !nogap);
+    /* The CLI buffer accommodates the complete bounded staged nogap output. */
     encoder_progress_end(gf);
-
-    owrite = (int) fwrite(mp3buffer, 1, imp3, outf);
-    if (owrite != imp3) {
-        error_printf("Error writing mp3 output \n");
-        return ENCODE_OUTPUT_FAILED;
-    }
     flush_if_asked(outf);
     imp3 = write_id3v1_tag(gf, outf);
     flush_if_asked(outf);

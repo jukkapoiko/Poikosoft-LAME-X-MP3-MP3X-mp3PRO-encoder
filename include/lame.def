@@ -349,5 +349,6 @@ lame_set_vector_routines @2050
 lame_get_vector_routines @2051
 
 ; Optional mp3PRO encoder control.
-lame_enable_mp3pro @2052
+    lame_set_mp3x_profile @2054
+    lame_enable_mp3pro @2052
     lame_enable_mp3pro_lc_stereo @2053

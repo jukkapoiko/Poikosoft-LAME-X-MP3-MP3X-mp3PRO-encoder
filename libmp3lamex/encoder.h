@@ -159,6 +159,9 @@ struct lame_internal_flags;
 typedef struct lame_internal_flags lame_internal_flags;
 #endif
 
+/* Internal queue drain; available to the encoder flush path. */
+int lookahead_drain(lame_internal_flags *gfc, unsigned char *mp3buf, int mp3buf_size);
+
 int     lame_encode_mp3_frame(lame_internal_flags * gfc,
                               sample_t const *inbuf_l,
                               sample_t const *inbuf_r, unsigned char *mp3buf, int mp3buf_size);

@@ -409,8 +409,9 @@ HRESULT CEncoder::Finish()
         return E_FAIL;
 
     int const flushed = lame_encode_flush(pgf, m_outFrameBuf + m_outOffset, OUT_BUFFER_SIZE - m_outOffset);
-    if (flushed > 0)
-        m_outOffset += flushed;
+    if (flushed < 0)
+        return E_FAIL;
+    m_outOffset += flushed;
 
     m_bFinished = TRUE;
 

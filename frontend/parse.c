@@ -614,6 +614,9 @@ short_help(const lame_global_flags * gfp, FILE * const fp, const char *ProgramNa
             "    -V n            quality setting for VBR.  default n=%i\n"
             "                    0=high quality,bigger files. 9.999=smaller files\n",
             lame_get_VBR_q(gfp));
+#if LAME_ENABLE_MP3X
+    fprintf(fp, "    --mp3x             full-rate MP3X (CBR, ABR or VBR; 64-320 kbps)\n");
+#endif
 #if LAME_ENABLE_MP3PRO
     fprintf(fp, "    --mp3pro        enable mp3PRO encoding (see --longhelp)\n"
                 "    --mp3pro-lc-stereo  force mp3PRO LC-Stereo\n"
@@ -808,6 +811,13 @@ vector_choices(char *buf, size_t size)
 static void
 mp3pro_help(FILE *fp)
 {
+#if LAME_ENABLE_MP3X
+    fprintf(fp, "  MP3X same-rate spectral-band replication:\n"
+                "    --mp3x            MPEG-1 CBR, ABR or VBR; native 32/44.1/48 kHz\n"
+                "    CBR: -b 64-320; ABR: --abr 64-320; VBR: -V0..9.999.\n"
+                "    Optional variable-rate bounds: -b and -B (64-320 kbps).\n"
+                "    Uses reservoir and stereo lookahead; --nores is a diagnostic control.\n\n");
+#endif
 #if LAME_ENABLE_MP3PRO
 	fprintf(fp,
 		"  mp3PRO encoding:\n"
@@ -1025,7 +1035,7 @@ long_help(const lame_global_flags * gfp, FILE * const fp, const char *ProgramNam
                 "    --vector <name>     alias for --simd\n"
                 "                        scalar = none; avx2+fma3 = avx2 (where available)\n"
                 "                        default: auto (CPU and OS detection)\n"
-                "                        applies to MP3 and mp3PRO; lower SIMD kernels may be reused\n"
+                "                        applies to enabled encoders; lower SIMD kernels may be reused\n"
                 "    --noasm <type>      deprecated, use --simd\n",
                 vector_choices(choices, sizeof choices));
     }
@@ -1889,6 +1899,9 @@ typedef struct {
     int     count_nogap;       /**< the number of nogap input files */
     int     noreplaygain;      /**< the user switched ReplayGain off */
     int     invalid_vbr_quality; /**< -V was outside the supported numeric range */
+#if LAME_ENABLE_MP3X
+    int     invalid_mp3x_abr; /**< Raw --abr target was outside 64-320 kbps. */
+#endif
     int     vector_selected;   /**< --simd/--vector was given; it wins over --noasm */
     int     noasm_none;        /**< --noasm sse was given; nothing may raise it */
     int     id3tag_mode;       /**< which ID3 versions are written, ID3TAG_MODE */
@@ -2010,6 +2023,15 @@ parse_encoding_options(lame_t gfp, parse_state * st, char const *token, char *ne
     double  double_value = 0;
     int     int_value = 0;
 
+    if (0 == local_strcasecmp(token, "mp3x")) {
+#if LAME_ENABLE_MP3X
+        frontend_config.mp3x = 1;
+        return OPT_DONE;
+#else
+        error_printf("MP3X encoding is not available in this library build.\n");
+        return OPT_STOP_ERROR;
+#endif
+    }
     if(0 == local_strcasecmp(token, "mp3pro")) {
 		frontend_config.mp3pro = 1;
 		return OPT_DONE;
@@ -2053,6 +2075,14 @@ parse_encoding_options(lame_t gfp, parse_state * st, char const *token, char *ne
         /* values larger than 8000 are bps (like Fraunhofer), so it's strange to get 320000 bps MP3 when specifying 8000 bps MP3 */
         *argUsed = getIntValue(token, nextArg, &int_value);
         if (*argUsed) {
+#if LAME_ENABLE_MP3X
+            /* Preserve the original value before the ordinary MP3 clamp.
+             * The existing bps notation remains supported, but not values
+             * outside the MP3X range that merely round into it. */
+            st->invalid_mp3x_abr = int_value >= 8000
+                ? (int_value < 64000 || int_value > 320000)
+                : (int_value < 64 || int_value > 320);
+#endif
             if (int_value >= 8000) {
                 int_value = (int_value + 500) / 1000;
             }
@@ -2579,6 +2609,8 @@ parse_info_options(lame_t gfp, char const *token, char *nextArg, char const *Pro
      */
     if (0 == local_strcasecmp(token, "version") || 0 == local_strcasecmp(token, "license")) {
         print_license(stdout);
+        if (0 == local_strcasecmp(token, "version"))
+            print_mpeg_decoder_info(stdout);
         return OPT_STOP_OK;
     }
     if (0 == local_strcasecmp(token, "help") || 0 == local_strcasecmp(token, "usage")) {
@@ -3212,6 +3244,22 @@ parse_args_(lame_global_flags * gfp, int argc, char **argv,
         return -1;
     }
 
+#if LAME_ENABLE_MP3X
+    if (frontend_config.mp3x) {
+        vbr_mode const mode = lame_get_VBR(gfp);
+        if (frontend_config.mp3pro || lame_get_decode_only(gfp) || st.nogap ||
+            lame_get_free_format(gfp) ||
+            (mode == vbr_off && (lame_get_brate(gfp) < 64 || lame_get_brate(gfp) > 320)) ||
+            (mode == vbr_abr && (st.invalid_mp3x_abr ||
+                                 lame_get_VBR_mean_bitrate_kbps(gfp) < 64 ||
+                                 lame_get_VBR_mean_bitrate_kbps(gfp) > 320)) ||
+            (mode != vbr_off && mode != vbr_abr && st.invalid_vbr_quality) ||
+            lame_set_mp3x_profile(gfp, 5) != 0) {
+            error_printf("MP3X requires CBR -b 64-320, ABR --abr 64-320 or VBR -V0..9.999; cannot combine with mp3PRO, --decode, --nogap or --freeformat.\n");
+            return -1;
+        }
+    }
+#endif
     if(frontend_config.mp3pro) {
 		if(lame_get_decode_only(gfp) || st.nogap || lame_get_free_format(gfp)) {
 			error_printf("mp3PRO cannot be combined with --decode, --nogap or --freeformat.\n");

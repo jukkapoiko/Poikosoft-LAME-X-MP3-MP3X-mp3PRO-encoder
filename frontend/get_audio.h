@@ -59,6 +59,16 @@ unsigned long samples_above_full_scale(audio_reader const * reader);
 int     input_ends_inside_a_frame(audio_reader const * reader);
 int     input_shorter_than_its_tag(audio_reader const * reader);
 int     input_is_float(audio_reader const * reader);
+typedef enum mpeg_extension_e {
+    MPEG_EXTENSION_NONE = 0,
+    MPEG_EXTENSION_MP3PRO,
+    MPEG_EXTENSION_MP3X,
+    MPEG_EXTENSION_MP3X_TAG_ONLY
+} mpeg_extension;
+
+int     input_is_enhanced_mpeg(audio_reader const * reader);
+mpeg_extension input_mpeg_extension(audio_reader const * reader);
+void    print_mpeg_decoder_info(FILE *fp);
 void    close_infile(audio_reader * reader);
 int     get_audio(audio_reader * reader, lame_t gfp, int buffer[2][FRAME_BUFFER_SAMPLES]);
 int     get_audio16(audio_reader * reader, lame_t gfp, short buffer[2][FRAME_BUFFER_SAMPLES]);
@@ -76,6 +86,7 @@ FILE   *init_outfile(char const *outPath, int decode);
 unsigned int wav_data_size(double frames, int bytes_per_frame);
 int     WriteWaveHeader(FILE * const fp, unsigned int pcmbytes, int freq, int channels, int bits);
 int     put_audio16(FILE* outf, short Buffer[2][FRAME_BUFFER_SAMPLES], int iread, int nch);
+int     put_audio_float(FILE* outf, float Buffer[2][FRAME_BUFFER_SAMPLES], int iread, int nch);
 
 
 

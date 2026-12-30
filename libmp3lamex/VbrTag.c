@@ -74,6 +74,29 @@
 static const char VBRTag0[] = { "Xing" };
 static const char VBRTag1[] = { "Info" };
 
+#if LAME_ENABLE_MP3X
+/* Optional metadata only; independent of the MP3X audio packet format.
+ * ASCII "MP3X", metadata version 1, reserved flags 0, and a big-endian
+ * CRC-16/CCITT-FALSE of those first six bytes (0x4c1a). */
+static const uint8_t mp3x_info_tag[] = { 0x4d, 0x50, 0x33, 0x58, 0x01, 0x00, 0x4c, 0x1a };
+#endif
+
+static int
+lame_tag_size(lame_global_flags const *gfp)
+{
+    SessionConfig_t const *cfg = &gfp->internal_flags->cfg;
+    int     size = cfg->sideinfo_len + LAMEHEADERSIZE;
+
+#if LAME_ENABLE_MP3X
+    /* Use the public session setting here: the first dummy frame is
+     * allocated during init_params, before gfc->mp3x_enabled is set. */
+    if (gfp->mp3x_enabled)
+        size += sizeof(mp3x_info_tag);
+#endif
+    return size;
+}
+
+
 #if LAME_ENABLE_MP3PRO
 /* Standard VBRI v1 fields, followed by a private, versioned gapless block. */
 #define PRO_VBRI_TOC_OFFSET 62
@@ -214,14 +237,16 @@ AddVbrFrame(lame_internal_flags * gfc)
  * \internal
  * \brief Returns the bitrate of the frame that carries the Xing and LAME tags.
  *
- * \param cfg  the session configuration.
- * \return the bitrate in kbps: the stream's own in CBR, else a fixed one per
- *         MPEG version.
+ * \param gfp  the encoder instance.
+ * \return the bitrate in kbps: the stream's own in CBR when the tag fits,
+ *         else a legal metadata-frame bitrate that accommodates the tag.
  */
 static int
-xing_frame_kbps(lame_internal_flags const *gfc)
+xing_frame_kbps(lame_global_flags const *gfp)
 {
+    lame_internal_flags const *gfc = gfp->internal_flags;
     SessionConfig_t const *cfg = &gfc->cfg;
+    int const header_size = lame_tag_size(gfp);
     int     kbps;
     if (1 == cfg->version) {
         kbps = XING_BITRATE1;
@@ -246,12 +271,27 @@ xing_frame_kbps(lame_internal_flags const *gfc)
         ((cfg->version + 1) * 72000 * kbps) / cfg->samplerate_out < cfg->sideinfo_len + LAMEHEADERSIZE)
         kbps = 64;
 #endif
+    /* Indexed MP3 permits a larger leading metadata frame without changing
+     * the bitrate of any audio frame. Free-format frames must keep their
+     * original size, as their header does not carry a bitrate index. */
+    if (!cfg->free_format &&
+        ((cfg->version + 1) * 72000 * kbps) / cfg->samplerate_out < header_size) {
+        int const version = cfg->samplerate_out < 16000 ? 2 : cfg->version;
+        int     i;
+        for (i = 1; i <= 14; ++i) {
+            int const candidate = bitrate_table[version][i];
+            if (candidate > kbps &&
+                ((cfg->version + 1) * 72000 * candidate) / cfg->samplerate_out >= header_size)
+                return candidate;
+        }
+    }
     return kbps;
 }
 
 static void
-setLameTagFrameHeader(lame_internal_flags const *gfc, unsigned char *buffer)
+setLameTagFrameHeader(lame_global_flags const *gfp, unsigned char *buffer)
 {
+    lame_internal_flags const *gfc = gfp->internal_flags;
     SessionConfig_t const *const cfg = &gfc->cfg;
     EncResult_t const *const eov = &gfc->ov_enc;
     uint32_t const header = mpeg_header_word(cfg, eov->bitrate_index, 0, eov->mode_ext);
@@ -268,7 +308,7 @@ setLameTagFrameHeader(lame_internal_flags const *gfc, unsigned char *buffer)
     buffer[0] = (uint8_t) 0xff;
     abyte = (buffer[1] & (unsigned char) 0xf1);
     {
-        int const bitrate = xing_frame_kbps(gfc);
+        int const bitrate = xing_frame_kbps(gfp);
 
         if (cfg->free_format)
             bbyte = 0x00;
@@ -325,13 +365,13 @@ InitVbrTag(lame_global_flags * gfp)
      */
 
 
-    kbps_header = xing_frame_kbps(gfc);
+    kbps_header = xing_frame_kbps(gfp);
 
     /* make sure LAME Header fits into Frame
      */
     {
         int     total_frame_size = ((cfg->version + 1) * 72000 * kbps_header) / cfg->samplerate_out;
-        int     header_size = (cfg->sideinfo_len + LAMEHEADERSIZE);
+        int     header_size = lame_tag_size(gfp);
         gfc->VBR_seek_table.TotalFrameSize = total_frame_size;
         if (total_frame_size < header_size || total_frame_size > MAXFRAMESIZE) {
             /* disable tag, it wont fit */
@@ -370,7 +410,7 @@ InitVbrTag(lame_global_flags * gfp)
         size_t  i, n;
 
         memset(buffer, 0, sizeof(buffer));
-        setLameTagFrameHeader(gfc, buffer);
+        setLameTagFrameHeader(gfp, buffer);
 #if LAME_ENABLE_MP3PRO
         if (gfc->mp3pro_stream)
             pro_vbri_placeholder(gfc, buffer);
@@ -892,7 +932,7 @@ lame_get_lametag_frame(lame_global_flags const *gfp, unsigned char *buffer, size
 
     /* 4 bytes frame header */
 
-    setLameTagFrameHeader(gfc, buffer);
+    setLameTagFrameHeader(gfp, buffer);
 
 #if LAME_ENABLE_MP3PRO
     if (gfc->mp3pro_stream)
@@ -973,6 +1013,15 @@ lame_get_lametag_frame(lame_global_flags const *gfp, unsigned char *buffer, size
     }
     /* The bytes written are the bytes that InitVbrTag() reserved in the frame. */
     assert((int) nStreamIndex + (cfg->error_protection ? 2 : 0) == cfg->sideinfo_len + LAMEHEADERSIZE);
+
+#if LAME_ENABLE_MP3X
+    if (gfp->mp3x_enabled) {
+        /* The standard LAME CRC is already finalized. The trailer starts
+         * at Info + 156, including in CRC-protected metadata frames. */
+        assert(nStreamIndex + sizeof(mp3x_info_tag) <= (size_t) gfc->VBR_seek_table.TotalFrameSize);
+        memcpy(buffer + nStreamIndex, mp3x_info_tag, sizeof(mp3x_info_tag));
+    }
+#endif
 
     return gfc->VBR_seek_table.TotalFrameSize;
 }

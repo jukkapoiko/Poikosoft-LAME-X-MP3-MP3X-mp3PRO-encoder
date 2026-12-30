@@ -1,4 +1,4 @@
-﻿# LAME-X 4.1 — mp3PRO formats
+﻿# LAME-X 4.1.3 — mp3PRO formats
 
 All rates below are total carrier rates, including the MPEG core and SBR/LC side information, in decimal kbit/s.
 
@@ -10,7 +10,7 @@ All rates below are total carrier rates, including the MPEG core and SBR/LC side
 | 44,100 Hz | 22,050 Hz |
 | 48,000 Hz | 24,000 Hz |
 
-Each supported SBR profile below is available at all three sample rates. Mono is one input/core/output channel. Stereo and joint stereo are two input/core/output channels. LC-Stereo takes two input channels, encodes one MPEG core channel and reconstructs two enhanced output channels. Full-rate SBR is not implemented.
+Each supported SBR profile below is available at all three sample rates. Mono is one input/core/output channel. Stereo and joint stereo are two input/core/output channels. LC-Stereo takes two input channels, encodes one MPEG core channel and reconstructs two enhanced output channels. mp3PRO does not use a full-rate MP3 core; use MP3X for same-rate SBR.
 
 ## CBR — half-rate mp3PRO
 
@@ -57,6 +57,36 @@ Only the listed integer quality levels are accepted in mp3PRO mode. V0 has the h
 - Forced M/S suppresses automatic LC and cannot be combined with explicit LC ON.
 - Defaults with no explicit CBR bitrate: mono 32, normal stereo 64, explicit LC-Stereo 48 kbit/s.
 
+## Shared MP3 core / SBR crossover
+
+The crossover is selected once at encoder initialization from the full-rate input sample rate, channel profile and nominal total carrier bitrate. CBR, ABR and VBR use the same policy; VBR resolves its nominal bitrate from its public quality profile. The MPEG core lowpass follows the first legal SBR QMF band. The SBR upper limit is the widest compatible stop band for the selected geometry. These are geometric frequency limits, not guarantees of energy or audible bandwidth for every signal.
+
+| Input Hz | Profile | Nominal kbps | Core lowpass Hz | SBR upper limit Hz |
+|---:|---|---:|---:|---:|
+| 32,000 | Mono | 16–48 | 5,250 | 16,000 |
+| 32,000 | Stereo | 24–60 | 5,250 | 16,000 |
+| 32,000 | Stereo | 64–76 | 5,500 | 16,000 |
+| 32,000 | Stereo | 80–96 | 6,250 | 16,000 |
+| 32,000 | LC-Stereo | 24–56 | 5,250 | 16,000 |
+| 44,100 | Mono | 16–32 | 5,512 | 17,571 |
+| 44,100 | Mono | 36–48 | 5,857 | 17,571 |
+| 44,100 | Stereo | 24–60 | 5,512 | 17,571 |
+| 44,100 | Stereo | 64–76 | 6,546 | 18,949 |
+| 44,100 | Stereo | 80–96 | 8,613 | 20,327 |
+| 44,100 | LC-Stereo | 24–36 | 5,512 | 17,571 |
+| 44,100 | LC-Stereo | 40–44 | 6,546 | 18,949 |
+| 44,100 | LC-Stereo | 48–52 | 7,235 | 18,949 |
+| 44,100 | LC-Stereo | 56 | 9,646 | 22,050 |
+| 48,000 | Mono | 16–48 | 6,000 | 18,375 |
+| 48,000 | Stereo | 24–60 | 6,000 | 18,375 |
+| 48,000 | Stereo | 64–76 | 6,750 | 18,375 |
+| 48,000 | Stereo | 80–96 | 9,000 | 20,250 |
+| 48,000 | LC-Stereo | 24–44 | 6,000 | 18,375 |
+| 48,000 | LC-Stereo | 48–52 | 7,500 | 18,375 |
+| 48,000 | LC-Stereo | 56 | 9,000 | 20,250 |
+
+The nominal ranges include the supported ABR steps; CBR and VBR retain their existing discrete profiles. No crossover policy is applied to ordinary MPEG-1 fallback.
+
 ## Native MPEG-1 MP3 fallback (not mp3PRO)
 
 When mp3PRO is enabled and a higher supported CBR bitrate is requested, the encoder can use native full-rate MP3 instead of half-rate SBR.
@@ -74,4 +104,4 @@ Free-format, dual channel, two-channel input explicitly set to MONO, unsupported
 
 VBRI identifies mp3PRO metadata in this encoder. Poikosoft VBRX version 1 carries gapless information, including the exact original PCM frame count. A conventional MPEG-2 decoder can decode the core; it does not reconstruct the SBR/LC enhanced signal or necessarily honor VBRX. Metadata may be disabled using the standard tag setting.
 
-Implementation reference: `include/lame.h`, `libmp3lamex/mp3pro/mp3pro_transport.c`, `MP3PRO-VBRI-VBRX.txt`.
+Implementation reference: `include/lame.h`, `libmp3lamex/mp3pro/mp3pro_transport.c`, `MP3PRO-VBRI-VBRX.TXT`.

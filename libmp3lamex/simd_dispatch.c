@@ -31,9 +31,13 @@ enum { K_SCALAR = VECTOR_IMPL_NONE, K_SSE2 = VECTOR_IMPL_SSE2,
 typedef struct {
     unsigned char src[4], fft[4], power[4], huffman[4], midside[4];
     unsigned char window[4], alias[4], attack[4];
-    unsigned char quantize[4], noise[4], noise_mpeg2[4];
+    unsigned char quantize[4], noise[4], noise_mpeg2[4], recon_noise[4];
     unsigned char quant_min[4], noise_min[4];
-    unsigned char packed_window[4];
+    unsigned char packed_window[4], band_quantize[4];
+    unsigned char psy_peaks[4];
+#if LAME_ENABLE_MP3X
+    unsigned char mp3x_mismatch[4];
+#endif
 } mp3_simd_profile;
 
 #if LAME_USE_FLOAT32
@@ -45,15 +49,21 @@ static const mp3_simd_profile f32_cbr = {
     /* power           */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX2 },
     /* huffman         */ { K_SCALAR,          K_SSE2,            K_SSE2,            K_SSE2 },
     /* midside         */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX },
-    /* window          */ { K_SCALAR,          K_SSE2,            K_SSE2,            K_SSE2 },
+    /* window          */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX2 },
     /* alias           */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX2 },
     /* attack          */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX },
     /* quantize        */ { K_SCALAR,          K_SSE2,            K_SSE2,            K_AVX2 },
     /* noise           */ { K_SCALAR,          K_SSE2,            K_SSE2,            K_AVX2 },
     /* noise_mpeg2     */ { K_SCALAR,          K_SSE2,            K_SSE2,            K_AVX2 },
+    /* recon_noise     */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX2 },
     /* quant_min       */ { 0,                 4,                 8,                 8 },
     /* noise_min       */ { 0,                 4,                 8,                 8 },
     /* packed_window   */ { 0,                 1,                 1,                 1 },
+    /* band_quantize   */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX2 },
+    /* psy_peaks       */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX },
+#if LAME_ENABLE_MP3X
+    /* mp3x_mismatch   */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX },
+#endif
 };
 
 /* Float32 ABR */
@@ -64,15 +74,21 @@ static const mp3_simd_profile f32_abr = {
     /* power           */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX2 },
     /* huffman         */ { K_PACKED_SCALAR,   K_SSE2,            K_SSE2,            K_SSE2 },
     /* midside         */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX },
-    /* window          */ { K_SCALAR,          K_SSE2,            K_SSE2,            K_SSE2 },
+    /* window          */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX2 },
     /* alias           */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX2 },
     /* attack          */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX },
     /* quantize        */ { K_SCALAR,          K_SSE2,            K_SSE2,            K_AVX2 },
     /* noise           */ { K_SCALAR,          K_SSE2,            K_SSE2,            K_AVX2 },
     /* noise_mpeg2     */ { K_SCALAR,          K_SSE2,            K_SSE2,            K_AVX2 },
+    /* recon_noise     */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX2 },
     /* quant_min       */ { 0,                 4,                 8,                 8 },
     /* noise_min       */ { 0,                 4,                 8,                 8 },
     /* packed_window   */ { 0,                 1,                 1,                 1 },
+    /* band_quantize   */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX2 },
+    /* psy_peaks       */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX },
+#if LAME_ENABLE_MP3X
+    /* mp3x_mismatch   */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX },
+#endif
 };
 
 /* Float32 VBR */
@@ -83,15 +99,21 @@ static const mp3_simd_profile f32_vbr = {
     /* power           */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX2 },
     /* huffman         */ { K_PACKED_SCALAR,   K_PACKED_SSE2,     K_SSE2,            K_SSE2 },
     /* midside         */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX },
-    /* window          */ { K_SCALAR,          K_SSE2,            K_SSE2,            K_SSE2 },
+    /* window          */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX2 },
     /* alias           */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX2 },
     /* attack          */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX },
     /* quantize        */ { K_SCALAR,          K_SSE2,            K_SSE2,            K_SSE2 },
     /* noise           */ { K_SCALAR,          K_FAST_SSE2,       K_FAST_SSE2,       K_AVX2 },
     /* noise_mpeg2     */ { K_SCALAR,          K_FAST_SSE2,       K_FAST_SSE2,       K_FMA128 },
+    /* recon_noise     */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX2 },
     /* quant_min       */ { 0,                 4,                 8,                 8 },
     /* noise_min       */ { 0,                 4,                 8,                 8 },
     /* packed_window   */ { 0,                 1,                 1,                 1 },
+    /* band_quantize   */ { K_SCALAR,          K_SCALAR,          K_SCALAR,          K_SCALAR },
+    /* psy_peaks       */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX },
+#if LAME_ENABLE_MP3X
+    /* mp3x_mismatch   */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX },
+#endif
 };
 
 #else
@@ -103,15 +125,21 @@ static const mp3_simd_profile f64_cbr = {
     /* power           */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX2 },
     /* huffman         */ { K_SCALAR,          K_SSE2,            K_SSE2,            K_AVX2 },
     /* midside         */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX2 },
-    /* window          */ { K_SCALAR,          K_SSE2,            K_SSE2,            K_SSE2 },
+    /* window          */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX2 },
     /* alias           */ { K_SCALAR,          K_SSE2,            K_SSE2,            K_SSE2 },
     /* attack          */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX },
     /* quantize        */ { K_SCALAR,          K_SSE2,            K_SSE2,            K_AVX2 },
     /* noise           */ { K_SCALAR,          K_SSE2,            K_SSE2,            K_AVX2 },
     /* noise_mpeg2     */ { K_SCALAR,          K_SSE2,            K_SSE2,            K_AVX2 },
+    /* recon_noise     */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX2 },
     /* quant_min       */ { 0,                 4,                 8,                 8 },
     /* noise_min       */ { 0,                 4,                 8,                 8 },
     /* packed_window   */ { 0,                 1,                 1,                 1 },
+    /* band_quantize   */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX2 },
+    /* psy_peaks       */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX },
+#if LAME_ENABLE_MP3X
+    /* mp3x_mismatch   */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX },
+#endif
 };
 
 /* Float64 ABR */
@@ -122,15 +150,21 @@ static const mp3_simd_profile f64_abr = {
     /* power           */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX2 },
     /* huffman         */ { K_SCALAR,          K_SSE2,            K_SSE2,            K_AVX2 },
     /* midside         */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX2 },
-    /* window          */ { K_SCALAR,          K_SSE2,            K_SSE2,            K_SSE2 },
+    /* window          */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX2 },
     /* alias           */ { K_SCALAR,          K_SSE2,            K_SSE2,            K_SSE2 },
     /* attack          */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX },
     /* quantize        */ { K_SCALAR,          K_SSE2,            K_SSE2,            K_AVX2 },
     /* noise           */ { K_SCALAR,          K_SSE2,            K_SSE2,            K_AVX2 },
     /* noise_mpeg2     */ { K_SCALAR,          K_SSE2,            K_SSE2,            K_AVX2 },
+    /* recon_noise     */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX2 },
     /* quant_min       */ { 0,                 4,                 8,                 8 },
     /* noise_min       */ { 0,                 4,                 8,                 8 },
     /* packed_window   */ { 0,                 1,                 1,                 1 },
+    /* band_quantize   */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX2 },
+    /* psy_peaks       */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX },
+#if LAME_ENABLE_MP3X
+    /* mp3x_mismatch   */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX },
+#endif
 };
 
 /* Float64 VBR */
@@ -141,15 +175,21 @@ static const mp3_simd_profile f64_vbr = {
     /* power           */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX2 },
     /* huffman         */ { K_SCALAR,          K_SSE2,            K_SSE2,            K_PACKED_AVX2 },
     /* midside         */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX2 },
-    /* window          */ { K_SCALAR,          K_SSE2,            K_SSE2,            K_SSE2 },
+    /* window          */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX2 },
     /* alias           */ { K_SCALAR,          K_SSE2,            K_SSE2,            K_SSE2 },
     /* attack          */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX },
     /* quantize        */ { K_SCALAR,          K_SSE2,            K_SSE2,            K_AVX2 },
     /* noise           */ { K_SCALAR,          K_SSE2,            K_SSE2,            K_AVX2 },
     /* noise_mpeg2     */ { K_SCALAR,          K_SSE2,            K_SSE2,            K_AVX2 },
+    /* recon_noise     */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX2 },
     /* quant_min       */ { 0,                 4,                 8,                 8 },
     /* noise_min       */ { 0,                 4,                 8,                 8 },
     /* packed_window   */ { 0,                 1,                 1,                 1 },
+    /* band_quantize   */ { K_SCALAR,          K_SCALAR,          K_SCALAR,          K_SCALAR },
+    /* psy_peaks       */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX },
+#if LAME_ENABLE_MP3X
+    /* mp3x_mismatch   */ { K_SCALAR,          K_SSE2,            K_AVX,             K_AVX },
+#endif
 };
 
 #endif
@@ -240,8 +280,31 @@ static void simd_dispatch_profile(lame_internal_flags *gfc, unsigned int tier)
     else { BIND(s->window_head, s->polyphase, window) }
     BIND(s->alias, s->alias_reduction, alias)
     BIND(s->midside, s->mid_side, midside)
+    BIND(s->psy_peaks, PICK(psy_peaks), psy_peaks)
+#if LAME_ENABLE_MP3X
+    switch (PICK(mp3x_mismatch)) {
+    /* Short ordered sums are faster inline; use wider arithmetic only
+     * for runs that amortize the call and tail overhead. */
+    case K_SSE2:
+        s->mp3x_mismatch = q64_mp3x_mismatch_sse2;
+        s->mp3x_mismatch_min = 96;
+        break;
+    case K_AVX:
+        s->mp3x_mismatch = q64_mp3x_mismatch_avx;
+        s->mp3x_mismatch_min = 32;
+        break;
+    default: break;
+    }
+#endif
     BIND(q->quantize, PICK(quantize), quant)
+    BIND(q->band_quantize, PICK(band_quantize), band)
+    BIND(q->band_stats, PICK(band_quantize), band_stats)
+    BIND(q->band_power, PICK(band_quantize), band_power)
+    BIND(q->band_distortion, PICK(band_quantize), band_distortion)
+    q->band_min = PICK(band_quantize) == K_SSE2 ? 8 : 16;
     q->quantize_min = p->quant_min[tier];
+    BIND(q->recon_noise, PICK(recon_noise), recon_noise)
+    q->recon_noise_min = 16;
     q->noise_min = p->noise_min[tier];
     k = profile_kernel((gfc->cfg.version == 1 ? p->noise : p->noise_mpeg2)[tier], tier, 1);
     BIND(q->noise, k, noise)
@@ -293,7 +356,7 @@ simd_dispatch_fallback(lame_internal_flags *gfc, int mp3pro)
     /* Use packed windows for regular MP3; mp3PRO has its own policy. */
     if (!mp3pro && tier >= VECTOR_IMPL_SSE2) {
         s->packed_polyphase = 1;
-        if (tier >= VECTOR_IMPL_AVX) s->polyphase = VECTOR_IMPL_SSE2;
+        if (tier >= VECTOR_IMPL_AVX) s->polyphase = tier;
 #if LAME_USE_FLOAT32
         if (tier == VECTOR_IMPL_AVX2) {
             s->mid_side = VECTOR_IMPL_AVX;
@@ -342,6 +405,15 @@ simd_dispatch_fallback(lame_internal_flags *gfc, int mp3pro)
     SELECT_KERNEL(alias,s->alias_reduction,alias)
     SELECT_KERNEL(midside,s->mid_side,midside)
 #undef SELECT_KERNEL
+    if (!mp3pro) {
+        switch (tier) {
+        case VECTOR_IMPL_SSE2: q->recon_noise = q64_recon_noise_sse2; break;
+        case VECTOR_IMPL_AVX: q->recon_noise = q64_recon_noise_avx; break;
+        case VECTOR_IMPL_AVX2: q->recon_noise = q64_recon_noise_avx2; break;
+        default: break;
+        }
+        q->recon_noise_min = 16;
+    }
     /* Preserve scalar cutoff and fused-vs-unfused arithmetic. */
     switch (tier) {
     case VECTOR_IMPL_SSE2:

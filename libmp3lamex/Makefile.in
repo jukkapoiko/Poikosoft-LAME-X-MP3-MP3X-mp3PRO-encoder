@@ -494,7 +494,7 @@ libmp3lamex_la_SOURCES = \
 noinst_HEADERS = \
 	float64_quantize.h \
 	float64_quantize.inc \
-	float64_vector.inc \
+	float64_vector.inc band_quant_vector.inc mp3x_vector.inc \
 	resampler.h \
 	resampler_vector.inc \
 	float32_vector.inc \
@@ -1154,7 +1154,9 @@ lclint: lclint.txt
 %:: SCCS/s.%
 
 # Local native mp3PRO extension; explicit rules support the supplied configure.
-mp3pro_encoder.lo: $(srcdir)/mp3pro/mp3pro_encoder.c $(srcdir)/mp3pro/mp3pro_encoder.h $(srcdir)/mp3pro/mp3pro_bands.inc $(srcdir)/mp3pro/mp3pro_codebook.inc $(srcdir)/mp3pro/mp3pro_qmf_window.inc
+# The supplied Makefile.in uses flat object names and these manual dependencies;
+# regenerated automake output from Makefile.am tracks nested headers normally.
+mp3pro_encoder.lo: $(srcdir)/mp3pro/mp3pro_encoder.c $(srcdir)/mp3pro/mp3pro_encoder.h $(srcdir)/mp3pro/mp3pro_bands.inc $(srcdir)/mp3pro/mp3pro_codebook.inc $(srcdir)/mp3pro/mp3pro_qmf_window.inc $(top_srcdir)/include/lame.h $(top_srcdir)/include/lame_config.h
 	$(AM_V_CC)$(LTCOMPILE) -c -o $@ $(srcdir)/mp3pro/mp3pro_encoder.c
-mp3pro_transport.lo: $(srcdir)/mp3pro/mp3pro_transport.c $(srcdir)/mp3pro/mp3pro_encoder.h $(srcdir)/util.h $(srcdir)/lame_global_flags.h
+mp3pro_transport.lo: $(srcdir)/mp3pro/mp3pro_transport.c $(srcdir)/mp3pro/mp3pro_encoder.h $(top_srcdir)/include/lame.h $(top_srcdir)/include/lame_config.h $(top_builddir)/config.h $(srcdir)/machine.h $(srcdir)/encoder.h $(srcdir)/util.h $(srcdir)/lame_global_flags.h $(srcdir)/simd_dispatch.h $(srcdir)/bitstream.h $(srcdir)/tables.h $(srcdir)/l3side.h $(srcdir)/id3tag.h $(srcdir)/resampler.h $(srcdir)/simd_optimizations.h $(srcdir)/version.h
 	$(AM_V_CC)$(LTCOMPILE) -c -o $@ $(srcdir)/mp3pro/mp3pro_transport.c

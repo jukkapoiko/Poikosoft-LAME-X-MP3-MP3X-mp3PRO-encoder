@@ -1,0 +1,141 @@
+MP3X - Info/Xing tag identification extension
+======================================
+Revision 2 | Poikosoft | 2026-12-29
+MP3X (MXJ audio syntax; metadata identifier version 1)
+
+1. Purpose
+
+MP3X is identified by its enhancement packets (MXJ). This tag is optional
+additional metadata so a reader can identify an MP3X file by reading the
+leading MPEG frame instead of scanning audio frames. It is not a new
+audio profile, a decoder activation signal, a replacement for MXJ packet
+validation, or a separately standardized MPEG Audio format.
+
+2. Location
+
+The first MPEG-1 Layer III frame, following any leading ID3v2 tag, is a
+normal LAME Info (CBR) or Xing (ABR/VBR) metadata frame. Its flags word (big-endian)
+must be 0x0000000F: frame count, byte count, 100-byte table of contents
+and quality field all present. A full 36-byte LAME extension follows.
+The eight-byte MP3X identification extension immediately follows that
+standard LAME extension.
+
+Offsets from the 'I' in 'Info' or 'X' in 'Xing' (all decimal):
+    0..3     Info or Xing
+    4..7     flags (0x0000000F)
+    8..11    frame count
+    12..15   byte count
+    16..115  seek table (100 bytes)
+    116..119 quality
+    120..155 existing LAME extension, including its tag CRC
+    156..163 MP3X identification extension
+
+From the start of the MPEG header (not the start of the file):
+    MPEG-1 stereo / joint stereo / dual channel:
+        Info/Xing offset 36, MP3X offset 192, minimum frame size 200 bytes.
+    MPEG-1 mono:
+        Info/Xing offset 21, MP3X offset 177, minimum frame size 185 bytes.
+
+The offsets are the conventional LAME Info/Xing positions, including files
+with MPEG error protection enabled. Do not insert an additional two-byte
+offset in that case: the LAME tag writer compensates for it.
+Do not search arbitrary locations for the MP3X magic.
+
+3. Eight-byte identification extension
+
+Offset  Size  Description
+  0      4    ASCII "MP3X" (4D 50 33 58; case sensitive)
+  4      1    Metadata version, unsigned byte: 01
+  5      1    Reserved flags: 00 in version 1
+  6      2    CRC-16/CCITT-FALSE of bytes 0..5, big-endian
+
+CRC parameters:
+    polynomial  0x1021
+    initial     0xFFFF
+    refin       false
+    refout      false
+    xorout      0x0000
+    check       0x29B1 for ASCII "123456789"
+
+Complete version-1 marker (hexadecimal):
+    4D 50 33 58 01 00 4C 1A
+
+The version byte describes this metadata layout, not the version of
+MP3X enhancement packets or the encoder. Reserved flags must be zero.
+The CRC detects accidental damage; it is not authentication.
+
+4. Writing
+
+Write the extension only to a tagged MP3X MPEG-1 Layer III stream (CBR, ABR or VBR).
+Do not add it to ordinary MP3, mp3PRO, or an untagged MP3X stream.
+Do not modify or reuse any existing LAME encoder-ID, reserved, delay,
+padding, quality, ReplayGain or CRC field to carry the identifier.
+
+Reserve sufficient space in the leading Info/Xing frame before encoding
+starts. If necessary, choose the next legal MPEG-1 header bitrate that
+can contain the complete existing tag and the eight new bytes; the
+bitrate index and size of the Info/Xing frame must agree. For example, a
+48 kHz stereo 64 kbps unpadded frame has 192 bytes; use an 80 kbps
+240-byte Info frame in CBR. The audio frames remain at 64 kbps. A 44.1 kHz
+64 kbps stereo frame has 208 bytes and already fits the extension.
+No additional MPEG frame is needed. The existing LAME writer may
+reserve extra space when MPEG error protection is enabled.
+
+The frame count still counts audio frames, not the Info/Xing frame.
+The existing byte count includes the metadata frame; update it if the
+leading frame size changes. LAME tag and music CRC calculations retain
+their existing scope. The MP3X marker has its own separate CRC; it is
+not included in the standard LAME tag CRC. Recalculate affected
+standard fields normally during tag finalization.
+
+5. Reading and format recognition
+
+Only inspect a recognized first MPEG-1 Layer III Info or Xing metadata
+frame.
+Require the complete frame and standard tag as described above, a
+nonzero first byte of the LAME encoder identifier at Info/Xing+120, flags
+0x0000000F, and at least 164 available bytes from the Info/Xing offset.
+Perform bounds checks before reading. Require exact magic, version 1,
+zero reserved flags, and a valid CRC. Return "MP3X metadata present"
+only if all checks pass.
+
+Treat absence, truncation, nonzero reserved flags, an unknown version,
+bad magic or bad CRC as no supported marker. Continue normal MP3
+metadata parsing and decoding. Never reject a stream merely because
+this optional marker is absent or invalid. Older tagless MP3X files are
+still identified for decoding by actual MXJ packet parsing. A valid
+marker without valid enhancement packets is not proof of enhancement
+data; do not activate synthesis on metadata alone. The extension does
+not change MPEG core sampling rate, sample count, or gapless handling.
+
+6. libmpg123-Poikosoft API
+
+    int mpg123_mp3x_info_tag(mpg123_handle *mh);
+
+Returns:
+    1  Recognized valid MP3X Info/Xing-tag version 1.
+    0  No recognized marker, metadata not yet parsed, NULL handle,
+       or a build with MPG123_ENABLE_MP3X disabled.
+
+Open the input and obtain the format (or feed enough data to parse its
+leading Info/Xing frame) before querying. Reset the metadata status on a
+new stream. Seeking within an open stream retains the status. The
+query is independent of the runtime MP3X enhancement-enable setting.
+If the caller deliberately ignores Info/Xing frames, this metadata is not
+parsed. No new state or audio parameter is needed by existing players.
+
+7. Compatibility
+
+The eight bytes occupy unused space after the complete existing tag.
+Ordinary MP3 decoders do not need to recognize the private extension:
+they decode the same MPEG-1 core. Existing MP3X decoders continue to
+use the MXJ enhancement packets; decoders that recognized only an Info
+marker may report unknown metadata for Xing while decoding enhancement
+normally. Metadata readers that implement this
+extension may label a file "MP3X"; when the marker is absent they must
+not infer that the stream cannot contain MP3X enhancement data.
+
+The identifier is distinct from the LAME encoder string, mp3PRO VBRI /
+VBRX tags and ID3 metadata. Copy it only when the file still contains
+the corresponding MP3X audio. Do not treat it as a licensing or
+cryptographic signature.

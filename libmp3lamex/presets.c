@@ -103,6 +103,17 @@ typedef struct {
         {10,      9,       9,    1,  25.00, 300.0,       2.8,    2.8,     -25.0,      12.0,      -27,   0.0025,    0,       0,  3.500,  0,  93.3}
     };
 
+    /* Direct native V5-V9 psychoacoustic presets for ordinary MPEG-1 stereo.
+     * The final entry is the V9 interpolation endpoint. */
+    static const vbr_presets_t vbr_native_low_presets[] = {
+        { 5, 9, 9, 1, 4.2, 25, 1.726, 1.726, -3, 2.75, -9.5, 0, 2, 10, 1.824, 5, 94.6 },
+        { 6, 9, 9, 1, 4.2, 25, 3.97, 3.97, -3, 2.75, -9.5, 0, 2, 10, 1.824, 5, 94.6 },
+        { 7, 9, 9, 1, 4.2, 25, 5.316, 5.316, -3, 2.75, -9.5, 0, 2, 10, 1.824, 5, 94.6 },
+        { 8, 9, 9, 1, 4.2, 25, 8.34, 8.34, -3, 2.75, -9.5, 0, 2, 10, 1.824, 5, 94.6 },
+        { 9, 9, 9, 1, 5.112, 129.5, 7, 7, -10.6, 5.885, -15.39, 0.000228, 2, 6, 2.41832, 3.1, 94.106 },
+        { 10, 9, 9, 1, 25, 300, 2.8, 2.8, -25, 12, -27, 0.0025, 0, 0, 3.5, 0, 93.3 }
+    };
+
     /* *INDENT-ON* */
 
 #define NOOP(m) (void)p.m
@@ -116,6 +127,28 @@ apply_vbr_preset(lame_global_flags * gfp, int a, int enforce)
     vbr_presets_t p = vbr_preset[a];
     vbr_presets_t q = vbr_preset[a + 1];
     vbr_presets_t const *set = &p;
+
+    if (a >= 5 && a <= 9 && gfp->internal_flags->cfg.vbr == vbr_mtrh
+        && gfp->internal_flags->cfg.channels_out == 2
+        && gfp->internal_flags->cfg.samplerate_out >= 32000
+        && !gfp->mp3pro_enabled
+#if LAME_ENABLE_MP3PRO
+        && !gfp->internal_flags->mp3pro_provider
+#endif
+        ) {
+        p = vbr_native_low_presets[a - 5];
+        q = vbr_native_low_presets[a - 4];
+    }
+#if LAME_ENABLE_MP3X
+    else if (a == 4 && gfp->mp3x_enabled
+             && gfp->internal_flags->cfg.vbr == vbr_mtrh
+             && gfp->internal_flags->cfg.channels_out == 2
+             && gfp->internal_flags->cfg.samplerate_out >= 32000) {
+        /* Join the same native V5 endpoint used by the full-rate V5-V9
+         * presets instead of interpolating towards the ordinary V5 map. */
+        q = vbr_native_low_presets[0];
+    }
+#endif
 
     NOOP(vbr_q);
     NOOP(quant_comp);

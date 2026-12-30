@@ -111,6 +111,7 @@ Other useful configure options:
                                 /usr/local/lib/libmp3lamex.a
                                 /usr/local/lib/libmp3lamex.so
                                 /usr/local/include/lamex/lame.h
+                                /usr/local/include/lamex/lame_config.h
                                 /usr/local/lib/pkgconfig/lamex.pc
                                 /usr/local/share/man/man1/lame.1
                                 /usr/local/share/doc/lame/html/)

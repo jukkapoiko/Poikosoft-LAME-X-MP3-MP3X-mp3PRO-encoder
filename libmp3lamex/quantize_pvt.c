@@ -395,7 +395,7 @@ iteration_init(lame_internal_flags * gfc)
 			}
 		}
         }
-        if(LAME_VR_NATIVE_VBR(gfc) && cfg->version == 1) {
+        if(LAME_NATIVE_VBR(gfc) && cfg->version == 1) {
             double const b = gfc->qtables.pow43[1];
             double const boundary = pow((0.5 + 0.005) * b, 0.75);
             gfc->qtables.q64_boundary[0] = boundary;
@@ -405,6 +405,10 @@ iteration_init(lame_internal_flags * gfc)
             gfc->qtables.ipow20[i] = pow(2.0, (double) (i - GLOBAL_GAIN_UNITY) * -0.1875);
         for (i = 0; i <= Q_MAX + Q_MAX2; i++)
             gfc->qtables.pow20[i] = pow(2.0, (double) (i - GLOBAL_GAIN_UNITY - Q_MAX2) * 0.25);
+        for (i = 0; i < Q_MAX + Q_MAX2 + 1; ++i) {
+            double const step = gfc->qtables.pow20[i];
+            gfc->qtables.band_step_factor[i] = 1.0 / sqrt(step * sqrt(step));
+        }
         huffman_init(gfc);
         init_xrpow_core_init(gfc);
 
@@ -715,7 +719,7 @@ calc_xmin(lame_internal_flags const *gfc,
 #if LAME_ENABLE_MP3PRO
          || gfc->mp3pro_stream
 #endif
-         || (cfg->version == 1 && !LAME_VR_NATIVE_VBR(gfc))) &&
+         || (cfg->version == 1 && !LAME_NATIVE_VBR(gfc))) &&
         cod_info->granule.block_type == NORM_TYPE && !cfg->ATHonly;
 
     /* Adjusted ATH is identical for every granule/channel with the same
@@ -795,7 +799,7 @@ calc_xmin(lame_internal_flags const *gfc,
         }
         /* Redistribute the psychoacoustic masking slack, not the PCM.
          * Normal long blocks only. Keep the existing ATH floor. */
-        if(cfg->version == 1 && !LAME_VR_NATIVE_VBR(gfc) &&
+        if(cfg->version == 1 && !LAME_NATIVE_VBR(gfc) &&
 #if LAME_ENABLE_MP3PRO
            !gfc->mp3pro_stream && !gfc->mp3pro_provider && !gfc->mp3pro_native_profile &&
 #endif
@@ -908,6 +912,15 @@ calc_noise_core_c(const lame_internal_flags *gfc, const gr_info * const cod_info
     int     j = *startline;
     const int *const ix = cod_info->quant.l3_enc;
 
+    if (gfc->qtables.simd.recon_noise
+        && (unsigned int)(2 * l) >= gfc->qtables.simd.recon_noise_min) {
+        noise = gfc->qtables.simd.recon_noise(cod_info->granule.xr + j,
+                    j > cod_info->huffman.count1 ? NULL : ix + j,
+                    2 * l, step, gfc->qtables.pow43);
+        *startline = j + 2 * l;
+        return noise;
+    }
+
     if (j > cod_info->huffman.count1) {
         while (l--) {
             LAME_FLOAT   temp;
@@ -982,7 +995,7 @@ calc_noise(const lame_internal_flags *gfc, gr_info const *const cod_info,
 
     for (sfb = 0; sfb < cod_info->granule.psymax; sfb++) {
         int const s = sfb_quant_step(cod_info, sfb);
-        LAME_FLOAT const r_l3_xmin = 1. / *l3_xmin++;
+        LAME_FLOAT const xmin = *l3_xmin++;
         LAME_FLOAT   distort_ = 0.0;
         LAME_FLOAT   noise = 0.0;
 
@@ -990,7 +1003,7 @@ calc_noise(const lame_internal_flags *gfc, gr_info const *const cod_info,
 
             /* use previously computed values */
             j += cod_info->granule.width[sfb];
-            distort_ = r_l3_xmin * prev_noise->noise[sfb];
+            distort_ = prev_noise->distortion[sfb];
 
             noise = prev_noise->noise_log[sfb];
 
@@ -1012,13 +1025,15 @@ calc_noise(const lame_internal_flags *gfc, gr_info const *const cod_info,
             noise = calc_noise_core_c(gfc, cod_info, &j, l, step);
 
 
-            if (prev_noise) {
-                /* save noise values */
-                prev_noise->step[sfb] = s;
-                prev_noise->noise[sfb] = noise;
+            {
+                LAME_FLOAT const r_l3_xmin = 1. / xmin;
+                distort_ = r_l3_xmin * noise;
             }
-
-            distort_ = r_l3_xmin * noise;
+            if (prev_noise) {
+                /* The mask is constant for the outer-loop cache lifetime. */
+                prev_noise->step[sfb] = s;
+                prev_noise->distortion[sfb] = distort_;
+            }
 
             /* multiplying here is adding in dB, but can overflow */
             noise = FAST_LOG10(Max(distort_, 1E-20));

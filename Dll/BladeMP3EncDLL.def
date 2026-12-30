@@ -37,6 +37,7 @@ lame_get_out_samplerate			@1013
 beInitStreamMP3PRO @10
 
 ; LAME-X direct encoder API (existing Blade ordinals remain unchanged).
+lame_set_mp3x_profile @2054
 lame_enable_mp3pro @2052
 lame_enable_mp3pro_lc_stereo @2053
 lame_set_mode @24

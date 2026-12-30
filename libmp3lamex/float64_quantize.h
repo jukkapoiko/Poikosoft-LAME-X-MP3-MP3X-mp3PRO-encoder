@@ -13,11 +13,28 @@ void simd_quantize_table(unsigned int n, LAME_FLOAT step, const LAME_FLOAT *xr, 
 LAME_FLOAT q64_noise_table(const LAME_FLOAT *xr, const LAME_FLOAT *xr34, unsigned int n,
                        LAME_FLOAT step, LAME_FLOAT step34, vector_impl_t impl, const quantizer_tables_t *tables, LAME_FLOAT limit);
 #if defined(LAME_F64_X86)
+#if LAME_ENABLE_MP3X
+double q64_mp3x_mismatch_sse2(const double *, const double *, const double *, int, double, double);
+double q64_mp3x_mismatch_avx(const double *, const double *, const double *, int, double, double);
+#endif
+#define Q64_BAND_DECLARE(name) \
+void q64_band_stats_##name(int, const LAME_FLOAT *, double *, double *, double *); \
+void q64_band_power_##name(int, const LAME_FLOAT *, double *); \
+int q64_band_distortion_##name(int, const LAME_FLOAT *, const int *, double, const LAME_FLOAT *, double *, double *); \
+int q64_band_##name(int, const LAME_FLOAT *, const double *, double, double, const LAME_FLOAT *, int *, double *, double *)
+Q64_BAND_DECLARE(sse2);
+Q64_BAND_DECLARE(avx);
+Q64_BAND_DECLARE(avx2);
+#undef Q64_BAND_DECLARE
 int q64_mask_index_avx(const LAME_FLOAT *, const LAME_FLOAT *, const int *, unsigned char *, int);
+void q64_psy_peaks_sse2(const LAME_FLOAT *, LAME_FLOAT *);
+void q64_psy_peaks_avx(const LAME_FLOAT *, LAME_FLOAT *);
+void q64_psy_peaks_avx2(const LAME_FLOAT *, LAME_FLOAT *);
 void q64_attack_sse2(const LAME_FLOAT *, const LAME_FLOAT *, LAME_FLOAT *);
 void q64_attack_avx(const LAME_FLOAT *, const LAME_FLOAT *, LAME_FLOAT *);
 #define Q64_DECLARE(name) \
 void q64_quant_##name(unsigned int n, LAME_FLOAT step, const LAME_FLOAT *xr, int *ix, const LAME_FLOAT *boundary); \
+LAME_FLOAT q64_recon_noise_##name(const LAME_FLOAT *, const int *, unsigned int, LAME_FLOAT, const LAME_FLOAT *); \
 LAME_FLOAT q64_noise_##name(const LAME_FLOAT *xr, const LAME_FLOAT *xr34, unsigned int n, LAME_FLOAT step, LAME_FLOAT step34, const LAME_FLOAT *boundary, const LAME_FLOAT *pow43, LAME_FLOAT limit); \
 void q64_power_##name(gr_info *gi, LAME_FLOAT *xrpow, int upper, LAME_FLOAT *sum); \
 void q64_midside_##name(LAME_FLOAT *left, LAME_FLOAT *right, unsigned int n); \

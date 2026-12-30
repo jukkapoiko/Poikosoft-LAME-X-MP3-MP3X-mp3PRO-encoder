@@ -1,4 +1,4 @@
-# LAME-X 4.1 — mp3PRO API
+# LAME-X 4.1.3 — mp3PRO API
 
 Public C API: `include/lame.h`. Link the LAME-X library compiled with `LAME_ENABLE_MP3PRO=1`. Internal precision is selected at build time with `LAME_USE_FLOAT32`; it is not an output-format setting.
 
@@ -9,7 +9,7 @@ int lame_enable_mp3pro(lame_global_flags *gfp, int enable);
 int lame_enable_mp3pro_lc_stereo(lame_global_flags *gfp, int enable);
 ```
 
-Both return 0 on success and -1 for invalid arguments or an already initialized encoder. Enabling mp3PRO is not supported in a build compiled without the extension. The default is disabled. Call the LC setter after enabling mp3PRO and before `lame_init_params()`.
+Both return 0 on success and -1 for invalid arguments or an already initialized encoder. Enabling mp3PRO is not supported in a build compiled without the extension. The feature is compiled in by default (see `include/lame_config.h`), but is disabled at runtime until requested. Call the LC setter after enabling mp3PRO and before `lame_init_params()`.
 
 - `lame_enable_mp3pro(gfp, 1)`: select the mp3PRO format policy.
 - LC setter omitted: automatic LC for eligible two-channel low-rate profiles.
@@ -88,15 +88,17 @@ static int write_block(lame_t g, FILE *out, const float *pcm, int frames) {
 
 static int finish_mp3pro(lame_t g, FILE *out) {
     unsigned char bytes[16384];
-    int n = lame_encode_flush(g, bytes, (int)sizeof(bytes));
+    int n;
+    while ((n = lame_encode_flush(g, bytes, (int)sizeof(bytes))) > 0) {
+        if (fwrite(bytes, 1, (size_t)n, out) != (size_t)n) return -1;
+    }
     if (n < 0) return n;
-    if (fwrite(bytes, 1, (size_t)n, out) != (size_t)n) return -1;
     lame_mp3_tags_fid(g, out);
     return ferror(out) ? -1 : 0;
 }
 ```
 
-The caller checks encoding and finalization results, closes the encoder using `lame_close(g)` exactly once, and closes the file. The tag helper returns void; if the application needs explicit tag status, use `lame_get_lametag_frame` after flushing, check the returned size against allocated capacity, and overwrite the originally reserved metadata frame, accounting for any leading ID3v2 tag. Do not append the final metadata frame to the audio. Nonseekable output needs an explicit metadata policy; disable the reserved tag with `lame_set_bWriteVbrTag(g, 0)` before init if it cannot be finalized. A missing optional tag is not an audio-frame failure, but can affect seeking and gapless behavior.
+Drain the encoder completely by repeating flush until it returns zero. See [LAME-API-CHANGES.MD](LAME-API-CHANGES.MD) for the application-facing contract. The caller checks encoding and finalization results, closes the encoder using `lame_close(g)` exactly once, and closes the file. The tag helper returns void; if the application needs explicit tag status, use `lame_get_lametag_frame` after flushing, check the returned size against allocated capacity, and overwrite the originally reserved metadata frame, accounting for any leading ID3v2 tag. Do not append the final metadata frame to the audio. Nonseekable output needs an explicit metadata policy; disable the reserved tag with `lame_set_bWriteVbrTag(g, 0)` before init if it cannot be finalized. A missing optional tag is not an audio-frame failure, but can affect seeking and gapless behavior.
 
 ## Output interpretation
 
@@ -104,7 +106,7 @@ The caller checks encoding and finalization results, closes the encoder using `l
 - Delay/padding getters refer to the MPEG core. Do not interpret them as enhanced-rate samples without conversion.
 - LC core mode is MONO after initialization; enhanced output remains stereo.
 - With native high-bitrate CBR fallback, the core is full rate; no SBR is emitted.
-- For exact enhanced-rate length and gapless playback use VBRI/VBRX with a decoder that supports this extension, e.g. Poikosoft libmpg123 1.34.1 mp3PRO. Do not independently trim again if the decoder has already applied the metadata.
+- For exact enhanced-rate length and gapless playback use VBRI/VBRX with a decoder that supports this extension, e.g. Poikosoft-mpg123-MP3-MP3X-mp3PRO-decoder. Do not independently trim again if the decoder has already applied the metadata.
 
 ## SIMD and independent instances
 

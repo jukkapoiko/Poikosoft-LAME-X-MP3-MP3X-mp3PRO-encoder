@@ -3583,9 +3583,9 @@ lame_get_mf_samples_to_encode(const lame_global_flags * gfp)
 /*! Get how many bytes of MP3 data the encoder still holds. */
 /*!
   The number of bytes of MP3 data that the encoder has produced but not yet
-  returned. \c lame_encode_flush_nogap() returns this many bytes.
-  \c lame_encode_flush() returns more, because it first encodes the PCM
-  samples that are still in the buffer.
+  returned, or a conservative upper bound when ABR lookahead frames remain.
+  Drain all output with \c lame_encode_flush_nogap().
+  \c lame_encode_flush() also encodes buffered PCM.
 
   It is computed on each call, which takes a little time. The value changes
   during the encode, as the bit reservoir fills and empties.
@@ -3600,7 +3600,17 @@ lame_get_size_mp3buffer(const lame_global_flags * gfp)
         lame_internal_flags const *const gfc = gfp->internal_flags;
         if (is_lame_internal_flags_valid(gfc)) {
             int     size;
+            if (gfc->sv_enc.flush_output)
+                return gfc->sv_enc.flush_size - gfc->sv_enc.flush_offset;
             compute_flushbits(gfc, &size);
+            if (gfc->cfg.vbr == vbr_abr
+#if LAME_ENABLE_MP3X
+                && !gfc->mp3x_enabled
+#endif
+                )
+                size += gfc->sv_enc.lookahead_count * 1441;
+            else
+                size += gfc->sv_enc.lookahead_pending;
             return size;
         }
     }

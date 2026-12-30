@@ -157,7 +157,7 @@ typedef struct calc_noise_data_t {
     int     global_gain;
     int     sfb_count1;
     int     step[SFBMAX];
-    LAME_FLOAT   noise[SFBMAX];
+    LAME_FLOAT   distortion[SFBMAX];
     LAME_FLOAT   noise_log[SFBMAX];
 } calc_noise_data;
 

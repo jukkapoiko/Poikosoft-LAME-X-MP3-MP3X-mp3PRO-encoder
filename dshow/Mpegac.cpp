@@ -640,7 +640,9 @@ HRESULT CMpegAudEnc::EndOfStream()
     CAutoLock lock(&m_cs);
 
     // Flush data
-    m_Encoder.Finish();
+    HRESULT const hr = m_Encoder.Finish();
+    if (FAILED(hr))
+        return hr;
     FlushEncodedSamples();
 
     IStream *pStream = DownstreamStream();

@@ -97,6 +97,9 @@ struct lame_global_struct {
                                  checksum. default=0                    */
     int     strict_ISO;      /* enforce ISO spec as much as possible   */
 
+#if LAME_ENABLE_MP3X
+    int     mp3x_enabled;    /* 0 disabled, 1 enabled */
+#endif
     int     mp3pro_enabled;  /* opt-in, before initialization */
     int     mp3pro_lc_stereo;
     int     mp3pro_lc_stereo_explicit; /* 0 = automatic, 1 = caller selected on/off */

@@ -16,7 +16,6 @@
 #define Q64_SQRT _mm_sqrt_pd
 #define Q64_ABS(v) _mm_andnot_pd(_mm_set1_pd(-0.0), v)
 #define Q64_CMP(a,b) _mm_cmpge_pd(a,b)
-#define Q64_MASK _mm_movemask_pd
 #define Q64_TRUNC _mm_cvttpd_epi32
 #define Q64_ATTR_STRING "sse2"
 #else
@@ -35,11 +34,15 @@
 #define Q64_MUL _mm256_mul_pd
 #define Q64_SUB _mm256_sub_pd
 #define Q64_ADD _mm256_add_pd
+#if Q64_TIER == 3
+/* One full-register reversal on AVX2; AVX needs two permutations. */
+#define Q64_REVERSE(v) _mm256_permute4x64_pd(v,_MM_SHUFFLE(0,1,2,3))
+#else
 #define Q64_REVERSE(v) _mm256_permute_pd(_mm256_permute2f128_pd(v,v,1),5)
+#endif
 #define Q64_SQRT _mm256_sqrt_pd
 #define Q64_ABS(v) _mm256_andnot_pd(_mm256_set1_pd(-0.0), v)
 #define Q64_CMP(a,b) _mm256_cmp_pd(a,b,_CMP_GE_OQ)
-#define Q64_MASK _mm256_movemask_pd
 #define Q64_TRUNC _mm256_cvttpd_epi32
 #endif
 #if defined(_MSC_VER)
@@ -66,19 +69,18 @@ Q64_NAME(levelvec)(Q64_V x, int *q, const double *boundary)
 	qi = _mm_sub_epi32(qi,_mm_shuffle_epi32(cmp,_MM_SHUFFLE(2,0,2,0)));
 	_mm_storel_epi64((__m128i *)(void *)q,qi);
 #else
-    Q64_V b;
-    int mask;
-    _mm_storeu_si128((__m128i *)(void *)q,Q64_TRUNC(x));
-#if Q64_TIER == 3
-    b = _mm256_set_pd(boundary[q[3]], boundary[q[2]],
-                      boundary[q[1]], boundary[q[0]]);
-#else
-    double bounds[Q64_N];
-    for (int j = 0; j < Q64_N; ++j) bounds[j] = boundary[q[j]];
-    b = Q64_LOAD(bounds);
-#endif
-    mask = Q64_MASK(Q64_CMP(x,b));
-    for (int j = 0; j < Q64_N; ++j) q[j] += (mask >> j) & 1;
+    __m128i qi = Q64_TRUNC(x);
+    int level[4];
+    _mm_storeu_si128((__m128i *)(void *)level, qi);
+    __m256d bounds = _mm256_set_pd(boundary[level[3]], boundary[level[2]],
+                                    boundary[level[1]], boundary[level[0]]);
+    __m256d cmp = Q64_CMP(x, bounds);
+    __m128i lo = _mm_castpd_si128(_mm256_castpd256_pd128(cmp));
+    __m128i hi = _mm_castpd_si128(_mm256_extractf128_pd(cmp, 1));
+    lo = _mm_shuffle_epi32(lo, _MM_SHUFFLE(2,0,2,0));
+    hi = _mm_shuffle_epi32(hi, _MM_SHUFFLE(2,0,2,0));
+    qi = _mm_sub_epi32(qi, _mm_unpacklo_epi64(lo, hi));
+    _mm_storeu_si128((__m128i *)(void *)q, qi);
 #endif
 }
 
@@ -125,32 +127,82 @@ Q64_NAME(quant)(unsigned int n, double step, const double *xr, int *ix, const do
         __m128i q = Q64_NAME(levelreg)(Q64_MUL(Q64_LOAD(xr+i),scale), boundary);
         _mm_storeu_si128((__m128i *)(void *)(ix+i),q);
 #else
-        int q[4];
-        Q64_NAME(levelvec)(Q64_MUL(Q64_LOAD(xr+i),scale),q, boundary);
-        for (int j = 0; j < Q64_N; ++j) ix[i+j] = q[j];
+        Q64_NAME(levelvec)(Q64_MUL(Q64_LOAD(xr+i),scale),ix+i, boundary);
 #endif
     }
     for (; i < n; ++i) ix[i] = q64_level_table(xr[i] * step, boundary);
 }
 
-/** Calculate |MDCT|^(3/4) in SIMD; ordered scalar sum/max. */
+/** Reconstruct coefficients already selected by the outer quantizer.
+ * Keep multiply/subtract/square rounding and accumulate in spectral order. */
+Q64_ATTR double
+Q64_NAME(recon_noise)(const double *xr, const int *ix, unsigned int n,
+                      double step, const double *pow43)
+{
+    unsigned int i = 0;
+    double sum = 0;
+    Q64_V const scale = Q64_SET(step);
+    if (ix) {
+        for (; i + Q64_N <= n; i += Q64_N) {
+            double err[Q64_N];
+#if Q64_TIER == 1
+            Q64_V q = _mm_setr_pd(pow43[ix[i]], pow43[ix[i+1]]);
+#elif Q64_TIER == 3
+            Q64_V q = Q64_NAME(table4)(pow43, _mm_loadu_si128((const __m128i *)(const void *)(ix+i)));
+#else
+            Q64_V q = _mm256_setr_pd(pow43[ix[i]], pow43[ix[i+1]], pow43[ix[i+2]], pow43[ix[i+3]]);
+#endif
+            Q64_V e = Q64_SUB(Q64_ABS(Q64_LOAD(xr+i)), Q64_MUL(q, scale));
+            Q64_STORE(err, Q64_MUL(e, e));
+            for (int j = 0; j < Q64_N; ++j)
+                sum += err[j];
+        }
+        for (; i < n; ++i) {
+            double e = fabs(xr[i]) - pow43[ix[i]] * step;
+            sum += e * e;
+        }
+    }
+    else {
+        for (; i + Q64_N <= n; i += Q64_N) {
+            double err[Q64_N];
+            Q64_V e = Q64_LOAD(xr+i);
+            Q64_STORE(err, Q64_MUL(e, e));
+            for (int j = 0; j < Q64_N; ++j)
+                sum += err[j];
+        }
+        for (; i < n; ++i)
+            sum += xr[i] * xr[i];
+    }
+    return sum;
+}
+
+/** Calculate |MDCT|^(3/4) in SIMD; ordered scalar sum and independent maximum. */
 Q64_ATTR void
 Q64_NAME(power)(gr_info *gi, double *xrpow, int upper, double *sum)
 {
     int i = 0;
     double total = 0.0, maxval = gi->quant.xrpow_max;
+    Q64_V vmax = Q64_SET(maxval);
     for (; i + Q64_N <= upper + 1; i += Q64_N) {
         double mag[Q64_N];
-        double p[Q64_N];
         Q64_V x = Q64_ABS(Q64_LOAD(gi->granule.xr+i));
         Q64_V y = Q64_SQRT(Q64_MUL(x,Q64_SQRT(x)));
         Q64_STORE(mag,x);
-        Q64_STORE(p,y);
         Q64_STORE(xrpow+i,y);
-        for (int j = 0; j < Q64_N; ++j) {
+#if Q64_TIER == 1
+        vmax = _mm_max_pd(y, vmax);
+#else
+        vmax = _mm256_max_pd(y, vmax);
+#endif
+        for (int j = 0; j < Q64_N; ++j)
             total += mag[j];
-            if (p[j] > maxval) maxval = p[j];
-        }
+    }
+    {
+        double maxima[Q64_N];
+        Q64_STORE(maxima, vmax);
+        for (int j = 0; j < Q64_N; ++j)
+            if (maxima[j] > maxval)
+                maxval = maxima[j];
     }
     for (; i <= upper; ++i) {
         double x = fabs(gi->granule.xr[i]);
@@ -400,7 +452,43 @@ Q64_NAME(attack)(const double *x, const double *coef, double *y)
 }
 #endif
 
+#include "band_quant_vector.inc"
+
 #undef Q64_INLINE
+
+/* Peak magnitude of each of the nine 64-sample transient subblocks.
+ * The floor of one and max's second-operand tie behavior retain the
+ * scalar detector's exact peak, including ignoring unordered samples. */
+Q64_ATTR void
+Q64_NAME(psy_peaks)(const double *x, double *peaks)
+{
+#if Q64_TIER == 1
+#define PSY_MAX _mm_max_pd
+#else
+#define PSY_MAX _mm256_max_pd
+#endif
+    int b;
+    for (b = 0; b < 9; ++b, x += SAMPLES_PER_GRANULE / 9) {
+        Q64_V p0 = Q64_SET(1), p1 = Q64_SET(1), p2 = Q64_SET(1), p3 = Q64_SET(1);
+        double lane[Q64_N], peak = 1;
+        int i;
+        for (i = 0; i < SAMPLES_PER_GRANULE / 9; i += 4 * Q64_N) {
+            p0 = PSY_MAX(Q64_ABS(Q64_LOAD(x + i)), p0);
+            p1 = PSY_MAX(Q64_ABS(Q64_LOAD(x + i + Q64_N)), p1);
+            p2 = PSY_MAX(Q64_ABS(Q64_LOAD(x + i + 2 * Q64_N)), p2);
+            p3 = PSY_MAX(Q64_ABS(Q64_LOAD(x + i + 3 * Q64_N)), p3);
+        }
+        Q64_STORE(lane, PSY_MAX(PSY_MAX(p0, p1), PSY_MAX(p2, p3)));
+        for (i = 0; i < Q64_N; ++i)
+            if (peak < lane[i])
+                peak = lane[i];
+        peaks[b] = peak;
+    }
+#undef PSY_MAX
+}
+
+#include "mp3x_vector.inc"
+
 #undef Q64_NAME
 #undef Q64_N
 #undef Q64_V
@@ -414,7 +502,6 @@ Q64_NAME(attack)(const double *x, const double *coef, double *y)
 #undef Q64_SQRT
 #undef Q64_ABS
 #undef Q64_CMP
-#undef Q64_MASK
 #undef Q64_TRUNC
 #undef Q64_ATTR
 #undef Q64_ATTR_STRING

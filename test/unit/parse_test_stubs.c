@@ -40,6 +40,7 @@
 #include "lame.h"
 #include "main.h"
 #include "console.h"
+#include "get_audio.h"
 
 #include "test_unused.h"
 
@@ -68,6 +69,7 @@ void  set_debug_file(LAME_UNUSED const char *fn) { return; }
    when the decoder is configured out, which is when get_audio.c stops being
    linked into anything the tests can reach. */
 int   is_mpeg_file_format(LAME_UNUSED int input_file_format) { return 0; }
+void  print_mpeg_decoder_info(LAME_UNUSED FILE *fp) { return; }
 
 /* Windows/OS2-only frontend helpers (defined in main.c normally) */
 void  dosToLongFileName(LAME_UNUSED char *filename) { return; }

@@ -4,9 +4,11 @@ LAME_WINDOW_KERNEL_NAME(const float *x1, const float *wp, float *a)
 {
     const float *x2 = x1 - 62;
     int i = 0;
-    for (; i + Q64_N <= 15; i += Q64_N) {
-        Q64_V s, t, w;
-        float sv[Q64_N], tv[Q64_N];
+    /* The packed coefficient rows have a zero-padded sixteenth lane.
+     * Its input addresses are within the original window and its two
+     * outputs are overwritten by the central butterfly in window_subband. */
+    for (; i + Q64_N <= (LAME_WINDOW_KERNEL_PACKED ? 16 : 15); i += Q64_N) {
+        Q64_V s, t, w, sv, tv;
 #if LAME_WINDOW_KERNEL_PACKED
 #define Q64_W(offset) w = Q64_LOAD(wp + 16*((offset)+10) + i)
 #else
@@ -36,12 +38,17 @@ LAME_WINDOW_KERNEL_NAME(const float *x1, const float *wp, float *a)
         Q64_W(6);
         s = Q64_MUL(s,w);
         Q64_W(7);
-        Q64_STORE(sv,Q64_ADD(t,s));
-        Q64_STORE(tv,Q64_MUL(w,Q64_SUB(t,s)));
-        for (int j = 0; j < Q64_N; ++j) {
-            a[2*(i+j)] = sv[j];
-            a[2*(i+j)+1] = tv[j];
-        }
+        sv = Q64_ADD(t,s);
+        tv = Q64_MUL(w,Q64_SUB(t,s));
+#if Q64_TIER == 1
+        Q64_STORE(a+2*i, _mm_unpacklo_ps(sv,tv));
+        Q64_STORE(a+2*i+Q64_N, _mm_unpackhi_ps(sv,tv));
+#else
+        s = _mm256_unpacklo_ps(sv,tv);
+        t = _mm256_unpackhi_ps(sv,tv);
+        Q64_STORE(a+2*i, _mm256_permute2f128_ps(s,t,0x20));
+        Q64_STORE(a+2*i+Q64_N, _mm256_permute2f128_ps(s,t,0x31));
+#endif
 #undef Q64_W
 #undef Q64_X1
 #undef Q64_X2

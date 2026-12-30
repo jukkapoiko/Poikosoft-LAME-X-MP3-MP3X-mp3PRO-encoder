@@ -34,6 +34,11 @@ void    CBR_iteration_loop(lame_internal_flags * gfc, const LAME_FLOAT pe[2][2],
 void    VBR_new_iteration_loop(lame_internal_flags * gfc, const LAME_FLOAT pe[2][2],
                                const LAME_FLOAT ms_ratio[2], const III_psy_ratio ratio[2][2]);
 
+#if LAME_ENABLE_MP3X
+int mp3x_vbr_demand(lame_internal_flags *gfc, const LAME_FLOAT pe[2][2],
+                    const III_psy_ratio ratio[2][2], double retained[2][2][193]);
+#endif
+
 void    ABR_iteration_loop(lame_internal_flags * gfc, const LAME_FLOAT pe[2][2],
                            const LAME_FLOAT ms_ratio[2], const III_psy_ratio ratio[2][2]);
 

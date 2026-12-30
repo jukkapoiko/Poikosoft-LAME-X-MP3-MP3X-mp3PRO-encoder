@@ -512,54 +512,33 @@ count_bit_noESC_from2(const int *ix, const int *end, int max, unsigned int *s,
 }
 
 
+static int count_bit_noESC_from3_packed(const int *ix, const int *end, int max, unsigned int *s);
+
 inline static int
-count_bit_noESC_from3(const int *ix, const int *end, int max, unsigned int * s,
+count_bit_noESC_from3(const int *ix, const int *end, int max, unsigned int *s,
                       LAME_UNUSED vector_impl_t impl)
 {
-    int t1 = huf_tbl_noESC[max - 1];
-    /* No ESC-words */
-    unsigned int sum1 = 0;
-    unsigned int sum2 = 0;
-    unsigned int sum3 = 0;
-    const unsigned int xlen = ht[t1].xlen;
-    int t;
-
-    const uint8_t *const hlen1 = ht[t1].hlen;
-    const uint8_t *const hlen2 = ht[t1 + 1].hlen;
-    const uint8_t *const hlen3 = ht[t1 + 2].hlen;
-
 #if LAME_HUFFMAN_SSE2
     if (impl >= VECTOR_IMPL_SSE2 && end - ix >= TABLE_SEARCH_TRIPLE_MIN) {
+        int const t1 = huf_tbl_noESC[max - 1];
+        int t = t1;
         unsigned int sums[3];
-
-        count_bit_noESC_from3_sse2(ix, end, (int) xlen, hlen1, hlen2, hlen3, sums);
-        sum1 = sums[0];
-        sum2 = sums[1];
-        sum3 = sums[2];
+        count_bit_noESC_from3_sse2(ix, end, (int)ht[t1].xlen, ht[t1].hlen,
+                                    ht[t1 + 1].hlen, ht[t1 + 2].hlen, sums);
+        if (sums[0] > sums[1]) {
+            sums[0] = sums[1];
+            ++t;
+        }
+        if (sums[0] > sums[2]) {
+            sums[0] = sums[2];
+            t = t1 + 2;
+        }
+        *s += sums[0];
+        return t;
     }
-    else
 #endif
-    do {
-        unsigned int x0 = *ix++;
-        unsigned int x1 = *ix++;
-        unsigned int x = x0 * xlen + x1;
-        sum1 += hlen1[x];
-        sum2 += hlen2[x];
-        sum3 += hlen3[x];
-    } while (ix < end);
-
-    t = t1;
-    if (sum1 > sum2) {
-        sum1 = sum2;
-        t++;
-    }
-    if (sum1 > sum3) {
-        sum1 = sum3;
-        t = t1 + 2;
-    }
-    *s += sum1;
-
-    return t;  
+    /* For scalar execution one packed lookup replaces three lookups. */
+    return count_bit_noESC_from3_packed(ix, end, max, s);
 }
 
 
@@ -568,26 +547,29 @@ count_bit_noESC_from3(const int *ix, const int *end, int max, unsigned int * s,
 static int
 count_bit_noESC_from3_packed(const int *ix, const int *end, int max, unsigned int *s)
 {
-	int t1 = huf_tbl_noESC[max - 1];
-	unsigned int xlen = ht[t1].xlen;
-	const uint64_t *table = t1 == 7 ? lame_huff3_7 : t1 == 10 ? lame_huff3_10 : lame_huff3_13;
-	uint64_t sum = 0;
-	unsigned int a, b, c;
-	int t = t1;
+    int t1 = huf_tbl_noESC[max - 1];
+    unsigned int xlen = ht[t1].xlen;
+    const uint64_t *table = t1 == 7 ? lame_huff3_7 : t1 == 10 ? lame_huff3_10 : lame_huff3_13;
+    uint64_t sum = 0;
+    unsigned int a, b, c;
+    int t = t1;
 
-	do {
-		unsigned int x0 = *ix++;
-		unsigned int x1 = *ix++;
-		sum += table[x0 * xlen + x1];
-	} while(ix < end);
+    for (; end - ix >= 8; ix += 8) {
+        sum += table[(unsigned int)ix[0] * xlen + ix[1]];
+        sum += table[(unsigned int)ix[2] * xlen + ix[3]];
+        sum += table[(unsigned int)ix[4] * xlen + ix[5]];
+        sum += table[(unsigned int)ix[6] * xlen + ix[7]];
+    }
+    for (; ix < end; ix += 2)
+        sum += table[(unsigned int)ix[0] * xlen + ix[1]];
 
-	a = (unsigned int)(sum & 0xffffu);
-	b = (unsigned int)((sum >> 16) & 0xffffu);
-	c = (unsigned int)(sum >> 32);
-	if(a > b) { a = b; ++t; }
-	if(a > c) { a = c; t = t1 + 2; }
-	*s += a;
-	return t;
+    a = (unsigned int)(sum & 0xffffu);
+    b = (unsigned int)((sum >> 16) & 0xffffu);
+    c = (unsigned int)(sum >> 32);
+    if(a > b) { a = b; ++t; }
+    if(a > c) { a = c; t = t1 + 2; }
+    *s += a;
+    return t;
 }
 
 /*************************************************************************/

@@ -121,6 +121,7 @@
     <ClInclude Include="..\DShow\uids.h" />
     <ClInclude Include="..\Dll\lametag_scan.h" />
     <ClInclude Include="..\include\lame.h" />
+    <ClInclude Include="..\include\lame_config.h" />
   </ItemGroup>
   <ItemGroup>
     <Image Include="..\ACM\lame.ico" />

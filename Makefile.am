@@ -11,16 +11,20 @@ SUBDIRS = mpglib libmp3lamex frontend Dll doc include misc dshow ACM \
 
 CLEANFILES = testcase.new.mp3
 
-EXTRA_DIST = \
-	MP3PRO-VBRI-VBRX.txt \
-	POIKOSOFT-LAME-X-CHANGES.MD \
+EXTRA_DIST = MP3X.md \
+	MP3PRO-VBRI-VBRX.TXT \
+	MP3X-INFO-TAG.TXT \
 	README.MD \
+	mpg123-headers/mpg123.h \
+	mpg123-headers/fmt123.h \
+	FEATURE-SWITCHES.md \
 	README.lameoriginal \
 	poikosoft.svg \
 	libmp3lamex/poikosoft.svg \
 	libmp3lamex/libmp3lamex.sln \
 	libmp3lamex/libmp3lamex.vcxproj \
-	POIKOSOFT-MP3-QUALITY.MD \
+	LAME-API-CHANGES.MD \
+	POIKOSOFT-MP3X-API.MD \
 	POIKOSOFT-MP3PRO-API.MD \
 	POIKOSOFT-MP3PRO-FORMATS.MD \
 	POIKOSOFT-MP3PRO-QUALITY.MD \

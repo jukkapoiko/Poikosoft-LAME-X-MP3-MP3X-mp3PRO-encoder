@@ -1,4 +1,4 @@
-# README for compiling LAME with Visual Studio
+# README for compiling LAME-X v4.1.3 with Visual Studio
 
 This document describes how to compile the LAME projects using Visual Studio.
 Any edition will do, even the free Community edition. Be sure to install the
@@ -9,15 +9,16 @@ installed toolset if prompted.
 
 ## Projects
 
-There are two solution files in the "lame/vc_solution" folder that can be
-opened. The solution "vs_lame.slnx" contains the following projects:
+Use `vs_lame_encoder.slnx` for the encoder project set on Win32 or x64.
+The full solution `vs_lame.slnx` also contains the optional RTP and GTK
+frame analyzer tools:
 
 - lame: The lame.exe command line executable
 - lame_enc: The Blade-compatible encoder DLL lame_enc.dll
 - libmp3lamex: The dynamic library libmp3lamex.dll
 - libmp3lamex-static: The static library variant of the above
 - mp3rtp: command line tool to stream mp3 via RTP protocol
-- mp3x: mp3 frame analyzer tool using GTK 4 (see below)
+- mp3x: historical MP3 frame analyzer using GTK 4, unrelated to the MP3X audio codec (see below)
 
 The solution "vs_lame_clients.slnx" contains several more projects:
 
@@ -63,7 +64,8 @@ No assembler is needed to build any configuration.
 The vs_lame.slnx solution has both Win32 and x64 platforms configured, in
 order to compile lame.exe and the libmp3lamex.dll for 32-bit or 64-bit target
 platforms. The output folder also has separate folders for the two platforms.
-Note that mp3rtp and mp3x are not compiled in x64.
+mp3rtp is built for Win32 only. The optional GTK frame analyzer (mp3x)
+uses x64 and is not built by default.
 
 ## External libraries and tools
 
@@ -100,42 +102,67 @@ archives for 32-bit and 64-bit into the "vc_solution\libsndfile\Win32\" and
 
 ### mpg123
 
-From LAME version 3.100.1 on, LAME supports decoding using the external mpg123
-library, which is a mature fork of the internally used mpglib library. The
-latest binaries for Win32 and x64 are available here:
-https://mpg123.de/
+LAME-X supports external mpg123 in two link modes. For native mp3PRO and
+MP3X decoding, use matching Poikosoft headers and decoder binaries for the
+correct Windows architecture. The matching public headers are in the
+source tree's `mpg123-headers` folder.
 
-Open the file "lame/vc_solution/vs_libmpg123_config.props" and edit the
-following  two user macro parameters:
+Edit the User Macros in `vc_solution/vs_libmpg123_config.props`, use the
+Visual Studio Property Manager, or pass properties to MSBuild:
 
-- The value of `HaveMpg123` can be set to false or true, and specifies if
-  the libmpg123 library is available and used in lame.exe, mp3rtp.exe,
-  mp3x.exe and libmp3lamex.dll. These then need `libmpg123-0.dll` at run time;
-  the build copies it beside them.
-  When set to false, decoding is not available in LAME. This includes
-  calculating accurate Replaygain by decoding the just encoded data on-the-fly.
-- `Mpg123Path` specifies the path to the root folder of mpg123. The paths built
-  from it supply their own separator, so it needs no trailing backslash, and
-  must not be given one when the value is passed on the MSBuild command line
-  instead: there a quoted path ending in a backslash escapes the closing quote.
-  The folder should contain the `mpg123.h`, `libmpg123-0.def` and
-  `libmpg123-0.dll` files, among others. The build makes its own import library
-  from the `.def`, so none is needed there and nothing is written into that
-  folder.
+- `HaveMpg123=false` (default): encoder-only build, no mpg123 dependency.
+  Set it to `true` to enable MPEG decoding and accurate ReplayGain.
+- `Mpg123LinkMode=DLL` (default): the existing DLL integration. Stage
+  `mpg123.h`, `fmt123.h`, `libmpg123-0.def` and `libmpg123-0.dll` in
+  `Mpg123Path` (default `.\mpg123\$(Platform)`). The build generates the
+  import library in each project's intermediate directory and copies the
+  matching runtime DLL into the output directory.
+- `Mpg123LinkMode=Static`: use a native `libmpg123.lib` instead of the DLL.
+  By default `Mpg123StaticLibrary` is
+  `$(Mpg123Path)\$(Configuration)\libmpg123.lib`. Stage separate Release
+  and Debug libraries for each platform, or set this property to the
+  exact path of your already-built library. No mpg123 DLL or DEF is needed,
+  and no mpg123 import library or runtime DLL is generated or copied.
+- `Mpg123HeaderPath`: directory containing the matching public headers.
+  It defaults to `Mpg123Path` in DLL mode and to the bundled
+  `mpg123-headers` directory in Static mode.
+- `Mpg123StaticRuntime=DLL` (default for Static mode): use /MD in Release
+  and /MDd in Debug for libmp3lamex-static and its decoder-capable
+  consumers. This matches the supplied Poikosoft decoder Visual Studio
+  project's default CRT. If you rebuilt libmpg123.lib with /MT and /MTd,
+  select `Mpg123StaticRuntime=Static` instead. Decoder-free projects keep
+  their original /MT or /MTd settings.
+- `Mpg123StaticDependencies`: optional additional linker dependencies for
+  the particular static library/toolchain (semicolon-separated).
+  Shlwapi.lib is linked automatically. Use a decoder archive that is
+  compatible with the selected compiler/linker and CRT; Intel x64 builds
+  may require the matching Intel runtime libraries and a compatible
+  linker, or a separately built non-IPO decoder archive.
+- `Mpg123RequirePoikosoft=true` (default): require the matching Poikosoft
+  extension API markers. For an intentional stock mpg123 build, set this
+  to `false` and use the matching stock header and binary. For Static mode,
+  override `Mpg123HeaderPath` to the stock header directory rather than the
+  bundled Poikosoft headers. Stock mpg123 provides ordinary MP3 decoding only.
 
-As described above, you can also use the Property Manager view to change the
-values.
+For example, after staging a matching Release x64 libmpg123.lib at
+`vc_solution\mpg123\x64\Release\libmpg123.lib`, run from vc_solution:
 
-The Blade encoder DLL (lame_enc.dll), the ACM codec and the DirectShow filter
-never contain the decoder, whatever `HaveMpg123` says. They link
-`libmp3lamex-static-nodec.lib`, which `vs_libmp3lamex_nodec.vcxproj` builds from
-the same sources, and do not need `libmpg123-0.dll`.
+    msbuild vs_lame_encoder.slnx /m /t:Rebuild /p:Configuration=Release /p:Platform=x64 /p:HaveMpg123=true /p:Mpg123LinkMode=Static
 
-Note that when compiling for the x64 platform, you have to use the 64-bit
-version of libmpg123. Alternatively you can use the `Mpg123Path` as is
-(the default value is `.\mpg123\$(Platform)`) and extract the zip
-archives for 32-bit and 64-bit into the "vc_solution\mpg123\Win32\" and
-"vc_solution\mpg123\x64\" folders.
+To select a library in another directory, add e.g.
+`/p:Mpg123StaticLibrary="C:\LIB\Release\x64\libmpg123.lib"`.
+Do not end quoted directory values with a backslash. Clean and rebuild
+when switching the decoder link mode or CRT; use a clean output directory
+to avoid retaining a DLL from a previous DLL-mode build.
+
+The decoder-enabled static LAME archive still has an external mpg123
+dependency: when using libmp3lamex-static.lib in another program, link the
+matching libmpg123.lib and Shlwapi.lib in Static mode, any extra libraries
+required by that decoder toolchain, and use a compatible CRT.
+
+The Blade encoder DLL (lame_enc.dll), ACM codec and DirectShow filter never
+contain the decoder, regardless of `HaveMpg123`. They link
+libmp3lamex-static-nodec.lib and do not require mpg123.
 
 ### GTK 4
 
@@ -172,8 +199,6 @@ all; use this solution or the autotools build for the analyzer.
 As described above, you can also use the Property Manager view to change the
 values.
 
-Note that compiling mp3x for 64-bit platforms is currently not available.
-
 ### DirectShow base classes
 
 The lame_DirectShow filter derives from the DirectShow base classes. Microsoft
@@ -203,9 +228,11 @@ values.
 
 The filter is built for the Win32 platform.
 
-## LAME-X precision and mp3PRO
+## LAME-X precision, mp3PRO and MP3X
 
-The solution builds mp3PRO by default. The shared library property sheet
+The solution builds both optional mp3PRO and MP3X encoders by default.
+Use the independent switches in `include/lame_config.h` to compile either
+codec out, and clean-rebuild every affected object. The shared library property sheet
 includes all three separate MSVC SIMD translation units and the Huffman
 SSE2/AVX2 implementation files. ISA-specific compiler options are local to
 those files; the encoder selects supported implementations at run time.
@@ -224,6 +251,28 @@ nodec static library required by Blade). The existing vs_lame.slnx also
 contains optional non-encoder projects.
 
 lame_enc.dll exports beInitStreamMP3PRO and the direct LAME-X mp3PRO
-functions. The Blade test in vs_lame_clients.slnx now exercises the new
+functions. Both lame_enc.dll and libmp3lamex.dll expose the direct MP3X
+selector lame_set_mp3x_profile(gfp, 5) before lame_init_params(); the
+legacy Blade beInitStream entry point continues to encode ordinary MP3. The Blade test in vs_lame_clients.slnx now exercises the new
 entry point and tagged mp3PRO output. The original beInitStream and all
 existing Blade export ordinals remain unchanged.
+
+### Decoder-enabled frontend with Poikosoft codecs
+
+Enable `HaveMpg123=true` and select the DLL or Static mode described above.
+For DLL mode, the DEF must export the same API as the DLL, including the
+Poikosoft mp3PRO and MP3X functions. In Static mode, link the matching
+native libmpg123.lib; the bundled headers are selected by default.
+
+The matching Poikosoft header advertises MPG123_POIKOSOFT_MP3PRO_API and
+MPG123_POIKOSOFT_MP3X_API. These flags advertise API availability, not
+whether the decoder was compiled with the feature enabled. The native
+runtime supported() calls still decide availability. Disable optional
+codecs in the decoder config header; do not remove the frontend API
+markers or force obsolete header declarations.
+
+Check `lame --version` for the actual linked mp3PRO and MP3X availability.
+Use `lame --verbose --decode input.mp3 output.wav` for the native probe
+result and negotiated format. Native Release Win32/x64 DLL/component
+checks and static-link checks are required before distributing Windows
+binaries.
