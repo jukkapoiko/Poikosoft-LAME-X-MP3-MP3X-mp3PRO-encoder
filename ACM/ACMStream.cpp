@@ -501,7 +501,9 @@ void ACMStream::read_bounds()
 	int const reservoir = frame_samples == MPEG1_FRAME_SAMPLES ? RESERVOIR_BYTES_MPEG1 : RESERVOIR_BYTES_MPEG2;
 	DWORD const largest_frame = DWORD(frame_samples * kbps * BYTES_PER_KBPS
 		/ lame_get_out_samplerate( gfp )) + PADDING_BYTES;
-	DWORD const held_frames = (frame_samples == MPEG1_FRAME_SAMPLES ? HELD_FRAMES_MPEG1 : HELD_FRAMES_MPEG2)
+	DWORD const lookahead_frames = (lame_get_mode( gfp ) != MONO &&
+		(lame_get_VBR( gfp ) == vbr_off || lame_get_VBR( gfp ) == vbr_abr)) ? 32 : 0;
+	DWORD const held_frames = lookahead_frames + (frame_samples == MPEG1_FRAME_SAMPLES ? HELD_FRAMES_MPEG1 : HELD_FRAMES_MPEG2)
 		+ DWORD((reservoir + smallest_frame - 1) / smallest_frame);
 
 	// A frame holds frame_samples samples of the output rate
@@ -530,8 +532,7 @@ DWORD ACMStream::MostBytesFor(const DWORD the_Frames) const
 /// What lame_encode_buffer() returns at most per input sample of one channel
 /// (lame.h).
 static const double LAME_BYTES_PER_SAMPLE = 1.25;
-/// What lame_encode_buffer() returns at most beyond that, and what
-/// lame_encode_flush() returns at most, at the standard bitrates (lame.h).
+/// Additional space for a regular encode block (lame.h).
 static const DWORD LAME_MARGIN_BYTES = 7200;
 
 /**
@@ -705,7 +706,9 @@ my_debug.OutPut(DEBUG_LEVEL_FUNC_DEBUG, "enter ACMStream::ConvertBuffer");
 	// Room for LAME's bounds of the encode and of the flush (lame.h)
 	double const out_per_in = my_OutSamplesPerSec > my_SamplesPerSec
 		? double(my_OutSamplesPerSec) / double(my_SamplesPerSec) : 1.0;
-	size_t const room = size_t(ceil(LAME_BYTES_PER_SAMPLE * frames * out_per_in)) + 2 * LAME_MARGIN_BYTES;
+	// Allow for the complete lookahead flush when the ACM caller ends a stream.
+	size_t const room = size_t(ceil(LAME_BYTES_PER_SAMPLE * frames * out_per_in))
+		+ LAME_MARGIN_BYTES + (ending ? LAME_MAXMP3BUFFER : LAME_MARGIN_BYTES);
 	int encoded;
 
 	my_Encoded.resize(room);
